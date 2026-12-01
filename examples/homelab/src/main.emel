@@ -31,7 +31,14 @@ fn main() {
     with p = providers.Provider("proxmox") {
       Proxmox.site(p, site(), |px| {
         vm = px.vm(
-          Vm(name: "web", cpu: 1, memory_mib: 1024, disk_gib: 10, image: "ubuntu-24.04", network: Dhcp),
+          Vm(
+            name: "web",
+            cpu: 1,
+            memory_mib: 1024,
+            disk_gib: 10,
+            image: "ubuntu-24.04",
+            network: Dhcp,
+          ),
         )
         with server = nodes.Machine(vm) {
           web(server)

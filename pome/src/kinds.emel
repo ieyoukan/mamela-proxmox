@@ -7,7 +7,7 @@
 ## that provider only:
 ##
 ##     with p = providers.Provider("proxmox") {
-##       Proxmox.Kinds.provider(p, |r| { ... })
+##       Kinds.provider(p, |r| { ... })
 ##     }
 ##
 ## Each kind has its own effect, whose comment says what Mamela does with it and what that needs; give
@@ -25,55 +25,118 @@ pub const PROVIDER = "proxmox"
 
 ## ProxmoxVMs of the provider "proxmox": what a recipe given `use ProxmoxVms` declares.
 ##
-## - `create-vm`: planned; needs VM.Allocate on proxmox-acl /pool/{pool}, VM.Audit on proxmox-acl /pool/{pool}, VM.Config.CPU on proxmox-acl /pool/{pool}, VM.Config.Memory on proxmox-acl /pool/{pool}, VM.Config.Disk on proxmox-acl /pool/{pool}, VM.Config.HWType on proxmox-acl /pool/{pool}, VM.Config.Network on proxmox-acl /pool/{pool}, VM.Config.Options on proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}, Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl /storage/{imageStorage}, SDN.Use on proxmox-acl /sdn/zones/localnetwork/{bridge}, VM.Clone on proxmox-acl /pool/{pool}, VM.Config.CDROM on proxmox-acl /pool/{pool}
-## - `finish-clone`: planned; needs VM.Config.CPU on proxmox-acl /pool/{pool}, VM.Config.Memory on proxmox-acl /pool/{pool}, VM.Config.CDROM on proxmox-acl /pool/{pool}, Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl /storage/{imageStorage}
-## - `start-vm`: planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `grow-vm-disk`: planned; needs VM.Config.Disk on proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}
-## - `resize-vm`: planned; needs VM.Config.CPU on proxmox-acl /pool/{pool}, VM.Config.Memory on proxmox-acl /pool/{pool}, VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `tag-vm`: planned; needs VM.Config.Options on proxmox-acl /pool/{pool}
-## - `shutdown-vm`: planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
+## - `create-vm`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Allocate on proxmox-acl /pool/{pool}, VM.Audit on
+## proxmox-acl /pool/{pool}, VM.Config.CPU on proxmox-acl /pool/{pool}, VM.Config.Memory on
+## proxmox-acl /pool/{pool}, VM.Config.Disk on proxmox-acl /pool/{pool}, VM.Config.HWType on
+## proxmox-acl /pool/{pool}, VM.Config.Network on proxmox-acl /pool/{pool}, VM.Config.Options on
+## proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage},
+## Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl
+## /storage/{imageStorage}, SDN.Use on proxmox-acl /sdn/zones/localnetwork/{bridge}, VM.Clone on
+## proxmox-acl /pool/{pool}, VM.Config.CDROM on proxmox-acl /pool/{pool}
+## - `finish-clone`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Config.CPU on proxmox-acl /pool/{pool},
+## VM.Config.Memory on proxmox-acl /pool/{pool}, VM.Config.CDROM on proxmox-acl /pool/{pool},
+## Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl
+## /storage/{imageStorage}
+## - `start-vm`: planned, with an approval unless every request it sends is of an effect the policy's
+## `autoProviderEffects` allows; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
+## - `grow-vm-disk`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Config.Disk on proxmox-acl /pool/{pool},
+## Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}
+## - `resize-vm`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Config.CPU on proxmox-acl /pool/{pool},
+## VM.Config.Memory on proxmox-acl /pool/{pool}, VM.PowerMgmt on proxmox-acl /pool/{pool}
+## - `tag-vm`: planned, with an approval unless every request it sends is of an effect the policy's
+## `autoProviderEffects` allows; needs VM.Config.Options on proxmox-acl /pool/{pool}
+## - `shutdown-vm`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
 ## - `shrink-vm-disk`: never carried out: shrinking a disk can destroy data
-## - `replace-vm-image`: never carried out: changing the image would mean replacing the VM and its data
+## - `replace-vm-image`: never carried out: changing the image would mean replacing the VM and its
+## data
 ## - `change-vm-network`: never carried out: a VM gets its network once, when it is created
-## - `move-vm`: never carried out: Mamela never moves a VM to another node, pool or VMID: migrate it by hand (qm migrate) and declare where it is, or declare it where it is
-## - `create-vm-without-image`: never carried out: a VM without an image was imported to adopt, and it is not there: Mamela creates a VM only from one of its pinned images; declare one, or remove the declaration
-## - `delete-vm`: planned once the declaration no longer has a resource Mamela made for it, approved on the Control Plane's host; needs VM.PowerMgmt on proxmox-acl /pool/{pool}, VM.Allocate on proxmox-acl /pool/{pool}
-## - `reboot-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `reset-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `stop-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `adopt-vm`: explicit (`mamela act`): adopts an object Mamela did not make; needs VM.Config.Options on proxmox-acl /pool/{pool}
+## - `move-vm`: never carried out: Mamela never moves a VM to another node, pool or VMID: migrate it
+## by hand (qm migrate) and declare where it is, or declare it where it is
+## - `create-vm-without-image`: never carried out: a VM without an image was imported to adopt, and
+## it is not there: Mamela creates a VM only from one of its pinned images; declare one, or remove
+## the declaration
+## - `delete-vm`: planned once the declaration no longer has a resource Mamela made for it, approved
+## on the Control Plane's host; needs VM.PowerMgmt on proxmox-acl /pool/{pool}, VM.Allocate on
+## proxmox-acl /pool/{pool}
+## - `reboot-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}
+## - `reset-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}
+## - `stop-vm`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}
+## - `adopt-vm`: explicit (`mamela act`): adopts an object Mamela did not make; needs
+## VM.Config.Options on proxmox-acl /pool/{pool}
 pub effect ProxmoxVms {
-  ## Declares the ProxmoxVM `r`, and gives back its handle, for what refers to it.
+  ## Declares the ProxmoxVM `r`, and gives back its handle, for what refers to it. Mamela may
+  ## `create-vm`, `finish-clone`, `start-vm`, `grow-vm-disk`, `resize-vm`, `tag-vm`, `shutdown-vm`
+  ## it, each with an approval unless the policy allows its requests' effects on its own. It is
+  ## deleted (`delete-vm`) once the declaration no longer has it, if Mamela made it, with an approval
+  ## on the Control Plane's host.
   fn proxmox_vm(r: ProxmoxVm) -> ProxmoxVmRef
 }
 
 ## ProxmoxTemplates of the provider "proxmox": what a recipe given `use ProxmoxTemplates` declares.
 ##
-## - `create-template`: planned; needs VM.Allocate on proxmox-acl /pool/{pool}, VM.Audit on proxmox-acl /pool/{pool}, VM.Config.Disk on proxmox-acl /pool/{pool}, VM.Config.HWType on proxmox-acl /pool/{pool}, VM.Config.Network on proxmox-acl /pool/{pool}, VM.Config.Options on proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}, Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl /storage/{imageStorage}, SDN.Use on proxmox-acl /sdn/zones/localnetwork/{bridge}
-## - `finish-template`: planned; needs VM.Allocate on proxmox-acl /pool/{pool}, VM.Config.Options on proxmox-acl /pool/{pool}
-## - `replace-vm-image`: never carried out: a template keeps its image: the Pome declares a template of the new image for the VMs of it
-## - `move-vm`: never carried out: Mamela never moves a template to another node, pool or VMID: declare it where it is
-## - `delete-template`: explicit (`mamela act`), never planned; needs VM.Allocate on proxmox-acl /pool/{pool}
+## - `create-template`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Allocate on proxmox-acl /pool/{pool}, VM.Audit on
+## proxmox-acl /pool/{pool}, VM.Config.Disk on proxmox-acl /pool/{pool}, VM.Config.HWType on
+## proxmox-acl /pool/{pool}, VM.Config.Network on proxmox-acl /pool/{pool}, VM.Config.Options on
+## proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage},
+## Datastore.Audit on proxmox-acl /storage/{imageStorage}, Datastore.AllocateTemplate on proxmox-acl
+## /storage/{imageStorage}, SDN.Use on proxmox-acl /sdn/zones/localnetwork/{bridge}
+## - `finish-template`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Allocate on proxmox-acl /pool/{pool},
+## VM.Config.Options on proxmox-acl /pool/{pool}
+## - `replace-vm-image`: never carried out: a template keeps its image: the Pome declares a template
+## of the new image for the VMs of it
+## - `move-vm`: never carried out: Mamela never moves a template to another node, pool or VMID:
+## declare it where it is
+## - `delete-template`: explicit (`mamela act`), never planned; needs VM.Allocate on proxmox-acl
+## /pool/{pool}
+## - Removing one from the declaration keeps it: no operation deletes it
 pub effect ProxmoxTemplates {
-  ## Declares the ProxmoxTemplate `r`, and gives back its handle, for what refers to it.
+  ## Declares the ProxmoxTemplate `r`, and gives back its handle, for what refers to it. Mamela may
+  ## `create-template`, `finish-template` it, each with an approval unless the policy allows its
+  ## requests' effects on its own. Removing it from the declaration keeps it.
   fn proxmox_template(r: ProxmoxTemplate) -> ProxmoxTemplateRef
 }
 
 ## ProxmoxLXCs of the provider "proxmox": what a recipe given `use ProxmoxLxcs` declares.
 ##
-## - `configure-lxc`: planned; needs VM.Config.CPU on proxmox-acl /pool/{pool}, VM.Config.Memory on proxmox-acl /pool/{pool}, VM.Config.Options on proxmox-acl /pool/{pool}
-## - `grow-lxc-rootfs`: planned; needs VM.Config.Disk on proxmox-acl /pool/{pool}, Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}
-## - `start-lxc`: planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `shutdown-lxc`: planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `shrink-lxc-rootfs`: never carried out: shrinking a container's root filesystem can destroy data (Proxmox refuses it too)
-## - `move-lxc`: never carried out: Mamela never moves a container to another node, pool or VMID: migrate it by hand (pct migrate) and declare where it is, or declare it where it is
-## - `create-lxc`: never carried out: Mamela does not create containers: it adopts one a person made (declare its VMID, then adopt-lxc)
-## - `reboot-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `stop-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
-## - `adopt-lxc`: explicit (`mamela act`): adopts an object Mamela did not make; needs VM.Config.Options on proxmox-acl /pool/{pool}
-## - `delete-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl /pool/{pool}, VM.Allocate on proxmox-acl /pool/{pool}
+## - `configure-lxc`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Config.CPU on proxmox-acl /pool/{pool},
+## VM.Config.Memory on proxmox-acl /pool/{pool}, VM.Config.Options on proxmox-acl /pool/{pool}
+## - `grow-lxc-rootfs`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.Config.Disk on proxmox-acl /pool/{pool},
+## Datastore.AllocateSpace on proxmox-acl /storage/{diskStorage}
+## - `start-lxc`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
+## - `shutdown-lxc`: planned, with an approval unless every request it sends is of an effect the
+## policy's `autoProviderEffects` allows; needs VM.PowerMgmt on proxmox-acl /pool/{pool}
+## - `shrink-lxc-rootfs`: never carried out: shrinking a container's root filesystem can destroy data
+## (Proxmox refuses it too)
+## - `move-lxc`: never carried out: Mamela never moves a container to another node, pool or VMID:
+## migrate it by hand (pct migrate) and declare where it is, or declare it where it is
+## - `create-lxc`: never carried out: Mamela does not create containers: it adopts one a person made
+## (declare its VMID, then adopt-lxc)
+## - `reboot-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}
+## - `stop-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}
+## - `adopt-lxc`: explicit (`mamela act`): adopts an object Mamela did not make; needs
+## VM.Config.Options on proxmox-acl /pool/{pool}
+## - `delete-lxc`: explicit (`mamela act`), never planned; needs VM.PowerMgmt on proxmox-acl
+## /pool/{pool}, VM.Allocate on proxmox-acl /pool/{pool}
+## - Removing one from the declaration keeps it: no operation deletes it
 pub effect ProxmoxLxcs {
-  ## Declares the ProxmoxLXC `r`, and gives back its handle, for what refers to it.
+  ## Declares the ProxmoxLXC `r`, and gives back its handle, for what refers to it. Mamela may
+  ## `configure-lxc`, `grow-lxc-rootfs`, `start-lxc`, `shutdown-lxc` it, each with an approval unless
+  ## the policy allows its requests' effects on its own. Removing it from the declaration keeps it.
   fn proxmox_lxc(r: ProxmoxLxc) -> ProxmoxLxcRef
 }
 

@@ -6,22 +6,15 @@
 #
 # The sha256 is the release's, for linux/amd64 (sha256sum-amd64.txt of the release).
 #
-# TODO: k3s itself is declared with the K3s Pome 0.2.0 (ADR 0017 of Mamela), which is not written
-# yet: the K3s Pome 0.1 declares with `Mamela.Graph`, which Mamela's Pome 0.5.0 no longer has. Until
-# then this example declares the VMs and the k3s services only, and is not a cluster. Once it is,
-# add the dependency to Pome.toml and declare k3s on each machine through an extension of its node
-# that main opens for the K3s kinds only, as below for the server (the agents join it the same way,
-# with the K3s Pome's agent):
-#
-#     with ext = nodes.Extend(server, ["NodeK3s", "NodeK3sManifest"]) {
-#       K3s.machine(ext, |k3s| {
-#         k3s.server(K3S_VERSION, K3S_SHA256)
-#       })
-#     }
+# The Proxmox Pome declares the VMs on the site (`Proxmox.site`). On each VM, `main` opens two
+# capabilities (ADR 0017 of Mamela): an extension for the K3s Pome with the kind `NodeK3s` only
+# (`nodes.Extend`: no manifests, which k3s would apply with cluster-admin rights), and the machine
+# (`nodes.Machine`) for the recipe that starts k3s, which may declare services and nothing else.
 
 import Mamela
 import Mamela.{Static}
 import Proxmox.{Site, Vm}
+import K3s
 
 const K3S_VERSION = "v1.37.2+k3s1"
 const K3S_SHA256 = "265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda"
@@ -54,14 +47,23 @@ fn main() {
         server = px.vm(vm("k3s-server", 2048, "192.0.2.40/24"))
         agent1 = px.vm(vm("k3s-agent-1", 1536, "192.0.2.41/24"))
         agent2 = px.vm(vm("k3s-agent-2", 1536, "192.0.2.42/24"))
+        cluster = with ext = nodes.Extend(server, ["NodeK3s"]) {
+          K3s.machine(ext, |k3s| k3s.server(K3S_VERSION, K3S_SHA256))
+        }
+        with ext = nodes.Extend(agent1, ["NodeK3s"]) {
+          K3s.machine(ext, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
+        }
+        with ext = nodes.Extend(agent2, ["NodeK3s"]) {
+          K3s.machine(ext, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
+        }
         with m = nodes.Machine(server) {
-          k3s(m)
+          k3s_running(m)
         }
         with m = nodes.Machine(agent1) {
-          k3s(m)
+          k3s_running(m)
         }
         with m = nodes.Machine(agent2) {
-          k3s(m)
+          k3s_running(m)
         }
       })
     }
@@ -70,6 +72,6 @@ fn main() {
 
 ## k3s enabled and running on the machine it is given: a recipe that may declare services, and
 ## nothing else.
-fn k3s(m: use Mamela.Services) {
+fn k3s_running(m: use Mamela.Services) {
   Mamela.running(m, "k3s")
 }

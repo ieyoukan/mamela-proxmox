@@ -266,22 +266,21 @@ max_storage_used_percent = 80
 		}
 	}
 	src, _ := os.ReadFile(filepath.Join(decl, "src/imported.emel"))
-	for _, want := range []string{"import Proxmox.Kinds.{", "pub fn imported(proxmox: use Kinds.ProxmoxVms) -> Imported {",
-		"proxmox_vm_db = proxmox.proxmox_vm(", "stopped: Some(True)"} {
+	for _, want := range []string{"import Proxmox.Kinds.{", "pub fn imported(proxmox: use Mamela.Provided) -> Imported {",
+		"Kinds.provider(proxmox, |proxmox_kinds| {", "proxmox_vm_db = proxmox_kinds.proxmox_vm(", "stopped: Some(True)"} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("imported.emel: no %q in\n%s", want, src)
 		}
 	}
 	// The imported VMs are declared with the provider's typed declarations, bound to no site: main
-	// opens them with the provider, and gives the declarations only the effect of their kind.
+	// gives them the provider it opens, and they open its generated kinds themselves.
 	os.WriteFile(filepath.Join(decl, "src/main.emel"), []byte(`import Mamela
-import Proxmox.Kinds
 import Imported
 
 fn main() {
   Mamela.run(|_nodes, providers| {
     with p = providers.Provider("proxmox") {
-      Kinds.provider(p, |kinds| { Imported.imported(kinds) })
+      Imported.imported(p)
     }
   })
 }

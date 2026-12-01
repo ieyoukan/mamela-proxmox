@@ -328,8 +328,8 @@ cd terraform-dir && terraform show -json > /tmp/state.json     # OpenTofu なら
 mamela import terraform --state /tmp/state.json --providers mamela.providers.toml <pome-dir>
 ```
 
-1. `<pome-dir>/src/imported.emel` に宣言が書かれます。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型と effect（`Kinds.ProxmoxVms`）を使います。場所は宣言に書いたとおりで、`Proxmox.site` には縛られません。
-2. 宣言で `import Proxmox.Kinds` と `import Imported` をし、main で provider の生成した種類を開いて渡します（`with p = providers.Provider("proxmox") { Kinds.provider(p, |kinds| { Imported.imported(kinds) }) }`）。`Proxmox.site` と同じ `p` で開けます。
+1. `<pome-dir>/src/imported.emel` に宣言が書かれます（関数 `Imported.imported(proxmox: use Mamela.Provided)`）。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型を使い、受け取った provider で `Kinds.provider` を自分で開きます。場所は宣言に書いたとおりで、`Proxmox.site` には縛られません。
+2. 宣言で `import Imported` をし、main が開いた provider を渡します（`with p = providers.Provider("proxmox") { old = Imported.imported(p) }`）。`Proxmox.site` と同じ `p` を渡せます。生成モジュールが同じ `Kinds` という名前の provider が 2 つあるときは、`--provider <name> --out src/imported_<name>.emel` で provider ごとに書きます。
 3. `mamela plan` では、それぞれが「引き継ぐ対象」と表示されます（MAM-PLAN-0114）。何も変わりません。
 4. 表示された `mamela act --confirm <name> adopt-vm "ProxmoxVM <name>" <pome-dir>` で、1 つずつ引き継ぎます。まず `--confirm` なしで、送るものを確かめます。
    - **書くもの:** 説明（description）にこのプロバイダーのマーカーを書き、タグを guard の `tag` にします。Terraform が付けた説明とタグは置き換わります。それ以外は何も変えません（再起動もしない）。
@@ -387,15 +387,15 @@ fn vms(px: use Proxmox.Vms) -> Mamela.Node {
 
 | effect | 操作（どれも、宣言したマシンを `Mamela.Node` で返す） | 宣言するもの | 要る権限と承認 |
 |---|---|---|---|
-| `Proxmox.Vms` | `vm(vm)`、`vm_stopped(vm)` | site の node・pool・VMID・ストレージ・ブリッジの VM（`ProxmoxVM`）と、そのイメージのテンプレート（`ProxmoxTemplate`） | 操作用の Token の、pool とストレージの権限（「[できること](#できること)」「[テンプレート](#テンプレート)」）。この宣言が作った VM を宣言から外すと、削除（`delete-vm`）が plan に出て、Control Plane のホストでだけ承認できる |
+| `Proxmox.Vms` | `vm(vm)`、`vm_stopped(vm)` | site の node・pool・VMID・ストレージ・ブリッジの VM（`ProxmoxVM`）と、そのイメージのテンプレート（`ProxmoxTemplate`） | 操作用の Token の、pool とストレージの権限（「[できること](#できること)」「[テンプレート](#テンプレート)」）。起動などの変更は、policy の `autoProviderEffects` が許さなければ承認を待つ。動いている VM の `cpu`・`memory_mib` を変えると再起動する。この宣言が作った VM を宣言から外すと、削除（`delete-vm`）が plan に出て、Control Plane のホストでだけ承認できる |
 | `Proxmox.Lxcs` | `lxc(ct)` | site の pool・VMID の中の、人が作ったコンテナ（`ProxmoxLXC`） | VM にもう付いている pool の権限。引き継ぎは明示操作 `adopt-lxc`（「[コンテナ（LXC）](#コンテナlxc)」） |
-| `Proxmox.NamedLxcs` | `named_lxc(node, ct)` | site の外の、運用者が設定で名指ししたコンテナ（`ProxmoxLXC`、`named`）。本番のゲスト | その `/vms/<vmid>` にだけ、設定の `access` の段の権限。Mamela は消さない（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」） |
+| `Proxmox.NamedLxcs` | `named_lxc(node, ct)` | site の外の、運用者が設定で名指ししたコンテナ（`ProxmoxLXC`、`named`）。本番のゲスト | その `/vms/<vmid>` にだけ、設定の `access` の段の権限（guard の `NamedPrivileges`。`mamela eval` は pool と表示するが、マニフェストに名指しのゲストの対象がまだないため）。Mamela は消さない（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」） |
 
 - **型が言うこと:** `use Proxmox.Vms` だけを受け取ったレシピは、コンテナを宣言できません。effect を名前だけで（引数で受け取らずに）使うことも、`Proxmox.site` の外へ持ち出すこともできません。どれもコンパイルで止まります（`TestSiteCapabilitiesRefuse`）。
 - **site は宣言の中の約束です:** 中の VM とコンテナは、その site の node・pool・VMID に宣言されます。本当に境界を守るのは guard です（PVE-0304）。宣言の Site は、guard の設定と同じ値にします。capability は何の権限も与えません。何を自動で、何を承認で、何を拒むかは、今までどおり Control Plane の policy・承認・guard が決めます。
 - **止めておく VM** は `vm_stopped(vm)` で宣言します。作るときに起動せず、動いていれば止めます。
 
-すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、同じ provider で `Kinds.provider(p, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます。site には縛られず、書いたとおりの場所に宣言します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
+すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、同じ provider で `Kinds.provider(p, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
 
 `mamela.providers.toml` に、API の場所と Token を書きます。カタログは、この Pome が同梱するもの（`pome/catalogs/proxmox.json`）を名前で選びます。Mamela は、プログラムのすべての要求をこのカタログで分類します（Mamela の ADR 0008）。中身は `mamela provider catalog pome` で読めます。
 
@@ -455,7 +455,7 @@ mamela provider script <pome-dir> proxmox cleanup   > cleanup.sh
 | 例 | 内容 |
 |---|---|
 | [examples/homelab](examples/homelab/src/main.emel) | VM 1 台と nginx |
-| [examples/k3s](examples/k3s/src/main.emel) | 固定アドレスの k3s（server 1 台、agent 2 台）。いまは VM と k3s のサービスだけで、k3s 本体の宣言は K3s Pome 0.2.0 を待つ（TODO） |
+| [examples/k3s](examples/k3s/src/main.emel) | 固定アドレスの k3s（server 1 台、agent 2 台。K3s Pome 0.2.0） |
 
 値は架空です。実際の値は、公開しない場所の宣言に書きます。
 
