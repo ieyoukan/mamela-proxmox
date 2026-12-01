@@ -5,25 +5,29 @@
 # approval, and an agent starts only once its server runs.
 #
 # The sha256 is the release's, for linux/amd64 (sha256sum-amd64.txt of the release).
+#
+# TODO: k3s itself is declared with the K3s Pome 0.2.0 (ADR 0017 of Mamela), which is not written
+# yet: the K3s Pome 0.1 declares with `Mamela.Graph`, which Mamela's Pome 0.5.0 no longer has. Until
+# then this example declares the VMs and the k3s services only, and is not a cluster. Once it is,
+# add the dependency to Pome.toml and declare k3s on each machine through an extension of its node
+# that main opens for the K3s kinds only, as below for the server (the agents join it the same way,
+# with the K3s Pome's agent):
+#
+#     with ext = nodes.Extend(server, ["NodeK3s", "NodeK3sManifest"]) {
+#       K3s.machine(ext, |k3s| {
+#         k3s.server(K3S_VERSION, K3S_SHA256)
+#       })
+#     }
 
-import Std.Console.{SystemConsole}
+import Mamela
 import Mamela.{Static}
 import Proxmox.{Site, Vm}
-import K3s
 
 const K3S_VERSION = "v1.37.2+k3s1"
 const K3S_SHA256 = "265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda"
 
-fn lan(address: String) -> Mamela.Network {
-  Static(address:, gateway: "192.0.2.1", dns: ["192.0.2.1"])
-}
-
-fn vm(name: String, memory_mib: Int, address: String) -> Vm {
-  Vm(name:, cpu: 2, memory_mib:, disk_gib: 20, image: "ubuntu-24.04", network: lan(address))
-}
-
-fn infrastructure() -> Mamela.Graph {
-  site = Site(
+fn site() -> Site {
+  Site(
     node: "pve1",
     pool: "mamela",
     disk_storage: "local-lvm",
@@ -33,27 +37,39 @@ fn infrastructure() -> Mamela.Graph {
     vmid_min: 7000,
     vmid_max: 7099,
   )
-  server = vm("k3s-server", 2048, "192.0.2.40/24")
-  agent1 = vm("k3s-agent-1", 1536, "192.0.2.41/24")
-  agent2 = vm("k3s-agent-2", 1536, "192.0.2.42/24")
-  s = Proxmox.node(server)
-  a1 = Proxmox.node(agent1)
-  a2 = Proxmox.node(agent2)
+}
 
-  Mamela.empty()
-    |> Proxmox.vm(site, server)
-    |> Proxmox.vm(site, agent1)
-    |> Proxmox.vm(site, agent2)
-    |> K3s.server(s, K3S_VERSION, K3S_SHA256)
-    |> K3s.agent(a1, s, K3S_VERSION, K3S_SHA256)
-    |> K3s.agent(a2, s, K3S_VERSION, K3S_SHA256)
-    |> Mamela.service(s, "k3s", True, True)
-    |> Mamela.service(a1, "k3s", True, True)
-    |> Mamela.service(a2, "k3s", True, True)
+fn lan(address: String) -> Mamela.Network {
+  Static(address:, gateway: "192.0.2.1", dns: ["192.0.2.1"])
+}
+
+fn vm(name: String, memory_mib: Int, address: String) -> Vm {
+  Vm(name:, cpu: 2, memory_mib:, disk_gib: 20, image: "ubuntu-24.04", network: lan(address))
 }
 
 fn main() {
-  with SystemConsole {
-    infrastructure() |> Mamela.print
-  }
+  Mamela.run(|nodes, providers| {
+    with p = providers.Provider("proxmox") {
+      Proxmox.site(p, site(), |px| {
+        server = px.vm(vm("k3s-server", 2048, "192.0.2.40/24"))
+        agent1 = px.vm(vm("k3s-agent-1", 1536, "192.0.2.41/24"))
+        agent2 = px.vm(vm("k3s-agent-2", 1536, "192.0.2.42/24"))
+        with m = nodes.Machine(server) {
+          k3s(m)
+        }
+        with m = nodes.Machine(agent1) {
+          k3s(m)
+        }
+        with m = nodes.Machine(agent2) {
+          k3s(m)
+        }
+      })
+    }
+  })
+}
+
+## k3s enabled and running on the machine it is given: a recipe that may declare services, and
+## nothing else.
+fn k3s(m: use Mamela.Services) {
+  Mamela.running(m, "k3s")
 }

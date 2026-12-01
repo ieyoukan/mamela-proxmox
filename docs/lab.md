@@ -46,12 +46,12 @@
 |---|---|---|
 | `mamela.site.toml` | Mamela の site（`mamela-site/v1`）。Control Plane、VM のログインユーザーと SSH 鍵、ネットワークの規則（DHCP、固定アドレスの範囲）、1 台あたりの上限 | gitignore |
 | `mamela.providers.toml` | `[provider.proxmox]`: API の URL、`auth = "proxmox"`、操作用 Token（`token_id`、`token_file`）、`tls_fingerprint`、`catalog = "pome:proxmox"`（この Pome が同梱するカタログ）、guard 用の監査 Token（`guard_token_id`、`guard_token_file`）。`[provider.proxmox.guard]`: 境界と安全の閾値。`[[provider.proxmox.guard.named]]`（任意）: 境界に名指しで足す既存のゲスト（§10.1） | gitignore |
-| 宣言 | `Proxmox.Site`（node、pool、ストレージ、bridge、tag、VMID の範囲）と `Proxmox.vm` | 実アドレスを含むなら gitignore した場所 |
+| 宣言 | `Proxmox.Site`（node、pool、ストレージ、bridge、tag、VMID の範囲）と、`Proxmox.site` が開く `vm`（`Proxmox.Vms`） | 実アドレスを含むなら gitignore した場所 |
 
 設定の例は [README](../README.md#使い方) にある。
 
 - **宣言の Site と guard の設定は同じ値にする。** guard は、各変更が `[provider.proxmox.guard]` の境界（ノード、VMID の範囲、pool、ストレージ、ブリッジ、タグ）の中にあることを確かめる（PVE-0304）。宣言に何が書かれていても、運用者の境界の外には出ない。
-- **名指ししたコンテナは、宣言と設定の両方に書く。** 宣言（`Proxmox.named_lxc`）だけでは境界に入らない。guard は、設定（`[[provider.proxmox.guard.named]]`）で名指しされていないゲストへの変更を止める（PVE-0304）。
+- **名指ししたコンテナは、宣言と設定の両方に書く。** 宣言（`named_lxc`。`Proxmox.NamedLxcs`）だけでは境界に入らない。guard は、設定（`[[provider.proxmox.guard.named]]`）で名指しされていないゲストへの変更を止める（PVE-0304）。
 - **Token の秘密は書かない。** ファイルの場所だけを書く。秘密のファイルは mode 0600 にする（グループや他人が読めるファイルを Mamela は拒む）。
 
 ## 4. 一度だけの準備（人が root で実行）
@@ -84,7 +84,7 @@ less bootstrap.sh                                                 # 一行ずつ
 
 ## 5. VM の作り方
 
-`Proxmox.vm` は、VM と、そのイメージのテンプレート（`ProxmoxTemplate <image>-<node>`）を宣言する。VM は、テンプレートの linked clone として数秒で作る。テンプレートは、宣言の `image`（例 `ubuntu-24.04`）から一度だけ、次のように作る（テンプレートを使わない宣言の VM も同じ手順で作る）。
+`vm`（`Proxmox.site` が開く `Proxmox.Vms`）は、VM と、そのイメージのテンプレート（`ProxmoxTemplate <image>-<node>`）を宣言する。VM は、テンプレートの linked clone として数秒で作る。テンプレートは、宣言の `image`（例 `ubuntu-24.04`）から一度だけ、次のように作る（テンプレートを使わない宣言の VM も同じ手順で作る）。
 
 1. **イメージはこのプロバイダーのコードに固定する**（`proxmox.Images`。URL、sha256、最小ディスク）。ないものは拒む。イメージの更新は、レビューされるコードの変更（新しい版）になる。
 2. **一度だけアップロードする。** Mamela がダウンロードして sha256 を確かめ、イメージ用ストレージに `import` としてアップロードする。Proxmox にも sha256 を確かめさせる。ファイル名に sha256 を含める。
@@ -96,7 +96,7 @@ VM は、次のように作る。
 2. **テンプレートを複製する**（linked clone、`full=0`）。止めたまま作り、マーカーを書く。
 3. vCPU とメモリを設定し、seed を付け、ディスクを宣言の大きさまで広げ、タグを付ける。タグは作成時に付けられない（Proxmox は pool に入れる前にタグの権限を確かめる）。
 4. **起動は late の変更にする。** Mamela は、その apply のすべての作成を終えてから起動する。初回起動が別の VM のディスクの取り込みと重なると、I/O 待ちで緊急モードに落ちることがあるためである。
-   - 止めておく宣言（`Proxmox.vm_stopped`、spec の `stopped`）の VM は起動しない。動いていれば、late の `shutdown-vm` でゲストに電源を切るよう頼む（ACPI）。応えないゲストは、明示操作 `stop-vm` で止める。
+   - 止めておく宣言（`vm_stopped`、spec の `stopped`）の VM は起動しない。動いていれば、late の `shutdown-vm` でゲストに電源を切るよう頼む（ACPI）。応えないゲストは、明示操作 `stop-vm` で止める。
 
 ### 中断と再試行
 
@@ -134,14 +134,14 @@ mamela act --confirm web stop-vm web <pome-dir>          # すぐに止める（
 - **送る直前の確認:** VMID の VM がまだその名前のマーカーを持つことを確かめる。違えば何も送らない。
 - **削除:** 止めてから、ディスクごと消す（`destroy-unreferenced-disks=1`）。バックアップやレプリケーションのジョブから外す `purge` は、クラスタ全体の設定を変えるので使わない。済めば Mamela は作成の記録を消す。
 - **起動で止まった VM:** mamelet が 15 分を超えて報告しなければ、plan は MAM-PLAN-0110 で止める。コンソールで確かめてから `reboot-vm`、応答しなければ `reset-vm` を使う。
-- **停止:** `stop-vm` で止めても、動かす宣言の VM は、次の plan が `start-vm` でまた起動する。止めておくなら、宣言を `Proxmox.vm_stopped` にする。
+- **停止:** `stop-vm` で止めても、動かす宣言の VM は、次の plan が `start-vm` でまた起動する。止めておくなら、宣言を `vm_stopped` にする。
 - **コンテナの削除:** 引き継いだコンテナは `delete-lxc` で消す（§10.2）。VM と違い、宣言から外しても plan に削除は現れない。
 
 ## 8. 旧組み込みプロバイダーの VM を引き継ぐ（adopt-vm）
 
 Mamela 0.2 までの組み込みの Proxmox プロバイダーが作った VM は、説明に `Managed by Mamela. Do not edit the lines below.` のマーカーを持つ。このプロバイダーは、それを `adoptable`（引き継げる）と報告する。
 
-1. 宣言を `Proxmox.vm` で書き直す。VM の名前、イメージ、ネットワークは旧宣言と同じにする。
+1. 宣言を `Proxmox.site` の `vm` で書き直す。VM の名前、イメージ、ネットワークは旧宣言と同じにする。
 2. `mamela.providers.toml` に `[provider.proxmox]` と guard の設定を書き、bootstrap を実行し直す（旧版の付けた `VM.GuestAgent.Audit` などが外れる）。
 3. `mamela guard <pome-dir>` で境界を確かめる。
 4. VM ごとに引き継ぐ。このプロバイダーのマーカーとタグを書き、Mamela は作成を記録する。
@@ -202,7 +202,7 @@ mamela plan <pome-dir>                                                     # 宣
 
 lab のクラスタには、境界の外に、人が大切にしているコンテナもある（別のノードにある、pool に入っていない、VMID が範囲の外）。範囲や pool を広げると、隣の無関係なゲストまで境界に入る。そこで、引き継ぐコンテナだけを、運用者が guard の設定で 1 つずつ名指しする。名指ししたものだけが、名指しした場所にある間だけ境界に入る。
 
-- **名指しは 2 か所に書く:** 設定（`mamela.providers.toml` の `[[provider.proxmox.guard.named]]`: `node`、`vmid`、`type = "lxc"`、`access`）と、宣言（`Proxmox.named_lxc(site, node, ct)`）。宣言だけでは、guard が変更を止める（PVE-0304）。
+- **名指しは 2 か所に書く:** 設定（`mamela.providers.toml` の `[[provider.proxmox.guard.named]]`: `node`、`vmid`、`type = "lxc"`、`access`）と、宣言（`Proxmox.site` の中の `named_lxc(node, ct)`。`Proxmox.NamedLxcs`）。宣言だけでは、guard が変更を止める（PVE-0304）。
 - **pool には入れない:** 名指ししたコンテナは、その場所のまま引き継ぐ。Mamela の pool に入っていれば、pool の権限が届いてしまうので、guard の PVE-0302 が止める。VMID の範囲の中のゲストは名指しできない（pool に入れる）。
 - **権限は 2 段階、人が決める:** bootstrap は、名指ししたゲストの `/vms/<vmid>` にだけ ACL を付ける。段は設定の `access` で決める。
   - 段 1 `access = "observe"`: `VM.Audit` だけ。plan は引き継ぐ対象と、変わること（プレビュー）を示す。引き継ぎも変更も guard が止める。
@@ -215,7 +215,7 @@ lab のクラスタには、境界の外に、人が大切にしているコン�
 - **VM はまだ名指しできない:** VM を宣言の VMID で引き継ぐ仕組みがまだないためである（`type = "qemu"` は設定ごと拒む）。
 
 ~~~bash
-# 段 1: 見るだけ（設定に access = "observe" で名指しする。宣言は Proxmox.named_lxc）
+# 段 1: 見るだけ（設定に access = "observe" で名指しする。宣言は named_lxc）
 mamela provider script <pome-dir> proxmox bootstrap > bootstrap.sh
 less bootstrap.sh                                                     # 手順 5b を確かめてから、ノードで root として実行
 mamela guard <pome-dir>                                               # PVE-0305: 名指ししたとおりの場所にあるか
@@ -270,7 +270,7 @@ mamela plan <pome-dir>                                                     # 宣
 名指ししたコンテナを消すときは、人が手で消す。
 
 1. `vzdump <vmid>` でバックアップを取る。
-2. 宣言（`Proxmox.named_lxc`）と、設定の `[[provider.proxmox.guard.named]]` を外す。
+2. 宣言（`named_lxc`）と、設定の `[[provider.proxmox.guard.named]]` を外す。
 3. bootstrap を root で実行し直す（その `/vms/<vmid>` の ACL が外れる）。
 4. そのノードで `pct shutdown <vmid>`、`pct destroy <vmid>` を実行する。
 

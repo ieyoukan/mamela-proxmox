@@ -3,13 +3,18 @@
 #
 # The pool, VMID range, storages and bridge here must also be the guard's boundary
 # ([provider.proxmox.guard] in mamela.providers.toml): the guard refuses a change outside it.
+#
+# `Mamela.run` gives the body two root capabilities, `nodes` and `providers`, which declare nothing
+# themselves. The body opens the Proxmox provider for the Proxmox Pome, which declares the VM on the
+# site (`Proxmox.site`), and the VM as a machine (`nodes.Machine`) for the recipe `web`, which may
+# declare packages and services on it and nothing else (ADR 0017 of Mamela).
 
-import Std.Console.{SystemConsole}
+import Mamela
 import Mamela.{Dhcp}
 import Proxmox.{Site, Vm}
 
-fn infrastructure() -> Mamela.Graph {
-  site = Site(
+fn site() -> Site {
+  Site(
     node: "pve1",
     pool: "mamela",
     disk_storage: "local-lvm",
@@ -19,23 +24,26 @@ fn infrastructure() -> Mamela.Graph {
     vmid_min: 7000,
     vmid_max: 7099,
   )
-  web = Vm(
-    name: "web",
-    cpu: 1,
-    memory_mib: 1024,
-    disk_gib: 10,
-    image: "ubuntu-24.04",
-    network: Dhcp,
-  )
-
-  Mamela.empty()
-    |> Proxmox.vm(site, web)
-    |> Mamela.package(Proxmox.node(web), "nginx")
-    |> Mamela.service(Proxmox.node(web), "nginx", True, True)
 }
 
 fn main() {
-  with SystemConsole {
-    infrastructure() |> Mamela.print
-  }
+  Mamela.run(|nodes, providers| {
+    with p = providers.Provider("proxmox") {
+      Proxmox.site(p, site(), |px| {
+        vm = px.vm(
+          Vm(name: "web", cpu: 1, memory_mib: 1024, disk_gib: 10, image: "ubuntu-24.04", network: Dhcp),
+        )
+        with server = nodes.Machine(vm) {
+          web(server)
+        }
+      })
+    }
+  })
+}
+
+## nginx installed and running: a recipe that may declare packages and services, on the machine it
+## is given, and nothing else.
+fn web(m: use Mamela.Packages + Mamela.Services) {
+  m.package("nginx")
+  Mamela.running(m, "nginx")
 }

@@ -1,9 +1,14 @@
 [pome]
 name = "github.com/ieyoukan/mamela-proxmox/pome"
-version = "0.2.3"
-emela = "0.27.0"
+version = "0.3.0"
+emela = "0.29.0"
 module = "Proxmox"
 
 [dependencies]
-"github.com/ieyoukan/mamela/pome/mamela" = "v0.3.0"
+"github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
 "github.com/emela-lang/x/dynamic" = "v0.5.1"
+
+# Temporary, until Mamela's Pome 0.5.0 is published: a checkout of Mamela that has it. Remove it
+# (and run `emela pome install`) before publishing this Pome.
+[replace]
+"github.com/ieyoukan/mamela/pome/mamela" = { path = "/Users/e245719/Documents/GitHub/mamela-emela029/pome/mamela" }
