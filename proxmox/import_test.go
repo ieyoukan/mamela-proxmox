@@ -213,13 +213,10 @@ func TestImportTerraformCommand(t *testing.T) {
 	tf := fakepve.New().AddTerraformVMs()
 	dir := t.TempDir()
 	decl := filepath.Join(dir, "decl")
-	writeDeclaration(t, decl, `import Std.Console.{SystemConsole}
-import Mamela
+	writeDeclaration(t, decl, `import Mamela
 
 fn main() {
-  with SystemConsole {
-    Mamela.empty() |> Mamela.print
-  }
+  Mamela.run(|_nodes, _providers| { () })
 }
 `)
 	files := map[string]string{
@@ -269,19 +266,21 @@ max_storage_used_percent = 80
 		}
 	}
 	src, _ := os.ReadFile(filepath.Join(decl, "src/imported.emel"))
-	for _, want := range []string{"import Proxmox.Kinds.{", "proxmox_vm_db = ProxmoxVm(", "stopped: Some(True)", "|> Kinds.proxmox_vm("} {
+	for _, want := range []string{"import Proxmox.Kinds.{", "pub fn imported(providers: use Mamela.AnyProvider) -> Imported {",
+		"Kinds.provider(providers, |proxmox_kinds| {", "proxmox_vm_db = proxmox_kinds.proxmox_vm(", "stopped: Some(True)"} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("imported.emel: no %q in\n%s", want, src)
 		}
 	}
-	os.WriteFile(filepath.Join(decl, "src/main.emel"), []byte(`import Std.Console.{SystemConsole}
-import Mamela
+	// The imported VMs are declared with the provider's typed declarations, bound to no site: main
+	// gives them its root providers, with which the Pome's generated kinds open their own provider.
+	os.WriteFile(filepath.Join(decl, "src/main.emel"), []byte(`import Mamela
 import Imported
 
 fn main() {
-  with SystemConsole {
-    Mamela.empty() |> Imported.imported |> Mamela.print
-  }
+  Mamela.run(|_nodes, providers| {
+    Imported.imported(providers)
+  })
 }
 `), 0o644)
 	graph := mamela("eval", decl)
@@ -303,14 +302,14 @@ func writeDeclaration(t *testing.T, dir, main string) {
 		"Pome.toml": `[pome]
 name = "example.com/decl"
 version = "0.1.0"
-emela = "0.27.0"
+emela = "0.29.0"
 
 [build]
 target = "wasm"
 
 [dependencies]
-"github.com/ieyoukan/mamela/pome/mamela" = "v0.3.0"
-"github.com/ieyoukan/mamela-proxmox/pome" = "v0.1.0"
+"github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
+"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.0"
 
 [replace]
 "github.com/ieyoukan/mamela/pome/mamela" = { path = "` + filepath.Join(repo, "../mamela/pome/mamela") + `" }
@@ -330,7 +329,7 @@ target = "wasm"
 // runMamela runs the mamela command of the Mamela this module requires.
 func runMamela(t *testing.T, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"tool", "mamela"}, args...)...)
+	cmd := exec.Command("go", append([]string{"tool", "-modfile=../tools.mod", "mamela"}, args...)...)
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -339,21 +338,21 @@ func runMamela(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-// A declaration of containers with the Pome's Proxmox.lxc evaluates into their specs: the site's
-// boundary, the VMID, and only the values given; Proxmox.named_lxc, a named container on its own
-// node; and the generated Proxmox.Kinds writes the same.
+// A declaration of containers with the Pome's site evaluates into their specs: lxc, the site's
+// boundary, the VMID, and only the values given; named_lxc, a named container on its own node, here
+// through site_on with the provider main opened itself (the form for a Pome the operator does not
+// trust); and the generated Proxmox.Kinds writes the same. Each gives back the container as a node.
 func TestLXCDeclarationEvaluates(t *testing.T) {
 	if os.Getenv("MAMELA_TOOLCHAIN_DIR") == "" {
 		t.Skip("MAMELA_TOOLCHAIN_DIR: the toolchain of Mamela")
 	}
 	decl := filepath.Join(t.TempDir(), "decl")
-	writeDeclaration(t, decl, `import Std.Console.{SystemConsole}
-import Mamela
+	writeDeclaration(t, decl, `import Mamela
 import Proxmox.{Lxc, Site, Stopped}
 import Proxmox.Kinds.{ProxmoxLxc, Running}
 
-fn main() {
-  site = Site(
+fn site() -> Site {
+  Site(
     node: "pve1",
     pool: "mamela",
     disk_storage: "local-lvm",
@@ -363,15 +362,23 @@ fn main() {
     vmid_min: 7000,
     vmid_max: 7099,
   )
-  dns = Lxc(memory_mib: Some(1024), rootfs_gib: Some(8), onboot: Some(True), ..Proxmox.lxc_of("dns", 7005))
-  batch = Lxc(power: Some(Stopped), ..Proxmox.lxc_of("batch", 7006))
-  with SystemConsole {
-    Mamela.empty()
-      |> Proxmox.lxc(site, dns)
-      |> Proxmox.lxc(site, batch)
-      |> Proxmox.lxc(site, Proxmox.lxc_of("bare", 7007))
-      |> Proxmox.named_lxc(site, "pve2", Lxc(cores: Some(2), ..Proxmox.lxc_of("far", 150)))
-      |> Kinds.proxmox_lxc(
+}
+
+fn main() {
+  Mamela.run(|nodes, providers| {
+    Proxmox.site(providers, site(), |px| {
+      dns = containers(px)
+      with m = nodes.Machine(dns) {
+        m.package("nginx")
+      }
+    })
+    with p = providers.Provider("proxmox") {
+      Proxmox.site_on(p, site(), |px| {
+        px.named_lxc("pve2", Lxc(cores: Some(2), ..Proxmox.lxc_of("far", 150)))
+      })
+    }
+    Kinds.provider(providers, |kinds| {
+      kinds.proxmox_lxc(
         ProxmoxLxc(
           name: "typed",
           node: "pve1",
@@ -389,7 +396,7 @@ fn main() {
           power: Some(Running),
         ),
       )
-      |> Kinds.proxmox_lxc(
+      kinds.proxmox_lxc(
         ProxmoxLxc(
           name: "typed-far",
           node: "pve3",
@@ -407,9 +414,15 @@ fn main() {
           power: None,
         ),
       )
-      |> Mamela.package(Proxmox.lxc_node(dns), "nginx")
-      |> Mamela.print
-  }
+    })
+  })
+}
+
+fn containers(px: use Proxmox.Lxcs) -> Mamela.Node {
+  dns = px.lxc(Lxc(memory_mib: Some(1024), rootfs_gib: Some(8), onboot: Some(True), ..Proxmox.lxc_of("dns", 7005)))
+  px.lxc(Lxc(power: Some(Stopped), ..Proxmox.lxc_of("batch", 7006)))
+  px.lxc(Proxmox.lxc_of("bare", 7007))
+  dns
 }
 `)
 	graph := runMamela(t, "eval", "-json", decl)
@@ -444,7 +457,100 @@ fn main() {
 			t.Errorf("%s: %s %s, want %s", r.Name, r.Provider, r.Spec, want[r.Name])
 		}
 	}
-	if n != len(want) || !strings.Contains(graph, "nginx") {
+	if n != len(want) || !strings.Contains(graph, `"dns/nginx"`) {
 		t.Errorf("the graph:\n%s", graph)
+	}
+}
+
+// What a declaration gives the Pome is all it can declare with, and the compiler refuses the rest:
+// a recipe given the site's VMs cannot declare a container (with site or site_on), the handler that
+// holds the site cannot be opened outside the Pome, no function can take the site's effects by name
+// without being given them, and they cannot leave the site that opened them.
+func TestSiteCapabilitiesRefuse(t *testing.T) {
+	dir := os.Getenv("MAMELA_TOOLCHAIN_DIR")
+	if dir == "" {
+		t.Skip("MAMELA_TOOLCHAIN_DIR: the toolchain of Mamela")
+	}
+	const head = `import Mamela
+import Proxmox.{Site}
+
+fn site() -> Site {
+  Site(
+    node: "pve1",
+    pool: "mamela",
+    disk_storage: "local-lvm",
+    image_storage: "local",
+    bridge: "vmbr0",
+    tag: "mamela",
+    vmid_min: 7000,
+    vmid_max: 7099,
+  )
+}
+`
+	for name, c := range map[string]struct{ main, want string }{
+		"a recipe of VMs declares a named container": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    Proxmox.site(providers, site(), |px| { only_vms(px) })
+  })
+}
+
+fn only_vms(px: use Proxmox.Vms) {
+  px.named_lxc("pve2", Proxmox.lxc_of("far", 150))
+}
+`, "E4401"},
+		"a recipe of containers declares a VM, untrusted": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    with p = providers.Provider("proxmox") {
+      Proxmox.site_on(p, site(), |px| { only_containers(px) })
+    }
+  })
+}
+
+fn only_containers(px: use Proxmox.Lxcs) {
+  px.vm(Proxmox.Vm(name: "web", cpu: 1, memory_mib: 1024, disk_gib: 10, image: "ubuntu-24.04", network: Mamela.Dhcp))
+}
+`, "E4401"},
+		"the site's handler opened outside the Pome": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    with p = providers.Provider("proxmox") {
+      with px = Proxmox.OnSite(p, site()) {
+        px.lxc(Proxmox.lxc_of("dns", 7005))
+      }
+    }
+  })
+}
+`, "E2104"},
+		"an effect taken by name": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    Proxmox.site(providers, site(), |_px| { anywhere() })
+  })
+}
+
+fn anywhere() {
+  px <- Proxmox.NamedLxcs
+  px.named_lxc("pve2", Proxmox.lxc_of("far", 150))
+}
+`, "E4301"},
+		"the site's effects leave it": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    later = Proxmox.site(providers, site(), |px| { || px.lxc(Proxmox.lxc_of("dns", 7005)) })
+    later()
+  })
+}
+`, "E4405"},
+	} {
+		decl := filepath.Join(t.TempDir(), "decl")
+		writeDeclaration(t, decl, head+c.main)
+		cmd := exec.Command(filepath.Join(dir, "emela"), "check")
+		cmd.Dir = decl
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "error["+c.want+"]") {
+			t.Errorf("%s: emela check: %v, want %s\n%s", name, err, c.want, out)
+		}
 	}
 }

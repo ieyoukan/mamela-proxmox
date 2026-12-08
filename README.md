@@ -44,7 +44,7 @@ Proxmox の安全装置（guard、明示操作、root 用のスクリプト）�
 
 イメージを VM ごとに取り込むと、遅いディスクでは 1 台に 15〜20 分かかります。そのため VM は、イメージのテンプレートの linked clone にします。LVM-thin のスナップショットなので、数秒でできます。
 
-- **宣言:** `Proxmox.vm` は、VM の複製元のテンプレート（`ProxmoxTemplate <image>-<node>`）も宣言します。同じイメージとノードの VM がいくつあっても、Mamela は同じ宣言を 1 つのリソースとみなします。VM は、テンプレートができあがるまで待ちます。
+- **宣言:** `vm`（`Proxmox.Vms`）は、VM の複製元のテンプレート（`ProxmoxTemplate <image>-<node>`）も宣言します。同じイメージとノードの VM がいくつあっても、Mamela は同じ宣言を 1 つのリソースとみなします。VM は、テンプレートができあがるまで待ちます。
 - **作る:** Mamela は、テンプレートを最初の plan で一度だけ作ります。pool・VMID の範囲（上から）・タグの中に置き、マーカーを付けます。テンプレートは起動しません。
 - **消す:** 明示操作 `delete-template` だけです。そのテンプレートの linked clone の VM が 1 台でもあれば拒みます。
 - **イメージの更新:** イメージの版を上げると、新しいテンプレートを宣言することになります。古いテンプレートは、使う VM がなくなってから消します。
@@ -89,7 +89,7 @@ Proxmox のクラスタには、Mamela と関係のないゲストが動いて�
 
 人が手で作ったコンテナ（Mamela でも Terraform でもなく）を、作り直さずに Mamela で管理できます。Mamela はコンテナを作りません（まだ）。宣言から外しても消しません（Mamela が作ったものではないため。Mamela の ADR 0013、MAM-PLAN-0308）。消すのは、人が名前を打ち直したとき（明示操作 `delete-lxc`）だけです。
 
-- **宣言:** `Proxmox.lxc(site, ct)` で、今あるコンテナを VMID で名指しします。管理する値は、宣言に書いたもの（`Some`）だけです。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
+- **宣言:** `Proxmox.site` が開く `lxc(ct)`（`Proxmox.Lxcs`）で、今あるコンテナを VMID で名指しします。管理する値は、宣言に書いたもの（`Some`）だけです。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
 - **境界:** 引き継げるのは、宣言の境界（`node`、`pool`、VMID の範囲）の中にあり、Mamela の印のないコンテナだけです。宣言の Site は guard の設定と同じ値にします。境界の外のコンテナは、宣言で VMID を書いても引き継がず、変えません。
   - pool の外のコンテナは、操作用の Token から見えません。先に人が pool に入れます（VMID の範囲の中で pool の外にあるゲストがあれば、guard の PVE-0301 がすべての apply を止めます）。
   - VMID はその場で変えられません。範囲の外のコンテナは、範囲の空き VMID にバックアップから戻して宣言します。
@@ -109,14 +109,15 @@ Proxmox のクラスタには、Mamela と関係のないゲストが動いて�
 ```emela
 import Proxmox.{Lxc, Stopped}
 
-dns = Lxc(memory_mib: Some(1024), rootfs_gib: Some(8), onboot: Some(True), ..Proxmox.lxc_of("dns", 7005))
-
-Mamela.empty()
-  |> Proxmox.lxc(site, dns)
-  |> Proxmox.lxc(site, Lxc(power: Some(Stopped), ..Proxmox.lxc_of("batch", 7006)))
+## サイトのコンテナを引き継ぐレシピ。VM も、名指ししたコンテナも宣言できない
+fn containers(px: use Proxmox.Lxcs) -> Mamela.Node {
+  dns = px.lxc(Lxc(memory_mib: Some(1024), rootfs_gib: Some(8), onboot: Some(True), ..Proxmox.lxc_of("dns", 7005)))
+  px.lxc(Lxc(power: Some(Stopped), ..Proxmox.lxc_of("batch", 7006)))
+  dns
+}
 ```
 
-`Proxmox.lxc_of(name, vmid)` は、何も管理しないコンテナです。型付きの宣言（生成物）は `Proxmox.Kinds.proxmox_lxc` です。
+`Proxmox.lxc_of(name, vmid)` は、何も管理しないコンテナです。型付きの宣言（生成物）は `Proxmox.Kinds` の `proxmox_lxc`（`ProxmoxLxcs`）です。
 
 ### 引き継ぐ手順（Terraform は要らない）
 
@@ -161,7 +162,7 @@ mamela plan <pome-dir>                                                     # 宣
 - **権限:** pool の中のコンテナには、新しい権限は要りません（bootstrap の実行し直しも要りません）。使うのは、VM にもう付いている権限です（名指ししたコンテナの権限は、下の「境界の外のコンテナを名指しで引き継ぐ」）。
   - pool: `VM.Audit`（読む）、`VM.Config.CPU`・`VM.Config.Memory`・`VM.Config.Options`（`configure-lxc`、`adopt-lxc`）、`VM.Config.Disk`（`grow-lxc-rootfs`）、`VM.PowerMgmt`（起動、停止、再起動）、`VM.Allocate`（`delete-lxc`。VM の削除にもう付いている）
   - `disk_storage`: `Datastore.AllocateSpace`（ルートファイルシステムを広げる）。ルートファイルシステムが別のストレージにあるコンテナは広げません（guard の PVE-0304 が止めます。Token にもその権限はありません）。
-- **mamelet:** 引き継いだコンテナは node です（`Proxmox.lxc_node(ct)`）。ただし、Mamela は mamelet を入れません。中のパッケージやサービスを宣言するには、別に mamelet を入れる必要があります。
+- **mamelet:** 引き継いだコンテナは node です（`lxc` が返す `Mamela.Node`）。ただし、Mamela は mamelet を入れません。中のパッケージやサービスを宣言するには、別に mamelet を入れる必要があります。
 
 ### 引き継いだコンテナを消す（delete-lxc）
 
@@ -190,7 +191,7 @@ mamela act --confirm <name> delete-lxc "ProxmoxLXC <name>" <pome-dir>      # 消
 
 | 場合 | 直し方 |
 |---|---|
-| 名指ししたコンテナ（`[[provider.proxmox.guard.named]]`、`Proxmox.named_lxc`） | Mamela は消しません（本番のゲストを、運用者が境界に名指しで足したもの）。guard も PVE-0304 で止め、Token にも `VM.Allocate` を付けません。消すなら人が手で: バックアップを取り、宣言と名指しを外して bootstrap を実行し直し、そのノードで `pct shutdown <vmid>`、`pct destroy <vmid>` |
+| 名指ししたコンテナ（`[[provider.proxmox.guard.named]]`、`named_lxc`） | Mamela は消しません（本番のゲストを、運用者が境界に名指しで足したもの）。guard も PVE-0304 で止め、Token にも `VM.Allocate` を付けません。消すなら人が手で: バックアップを取り、宣言と名指しを外して bootstrap を実行し直し、そのノードで `pct shutdown <vmid>`、`pct destroy <vmid>` |
 | Mamela が引き継いでいないもの（マーカーがない、別の名前のマーカー、VM のマーカー、Mamela の記録がない） | 消すなら手で。Mamela のものなら、名前を確かめる |
 | 境界の外（別のノード、pool の外、VMID の範囲の外）。宣言があれば、宣言の境界の外も | 消すなら手で（Mamela はゲストを動かさない） |
 | VM（qemu）の VMID | `delete-lxc` はコンテナだけ。VM は `delete-vm` |
@@ -229,18 +230,18 @@ type = "lxc"           # コンテナ。qemu はまだ使えない
 access = "observe"     # 段 1: observe（見るだけ）。引き継ぐと決めたら change にして bootstrap をもう一度
 ```
 
-宣言（`Proxmox.named_lxc(site, node, ct)`）。Site はいつもの値のままで、ノードだけをコンテナのあるノードにします。値は `Proxmox.lxc` と同じです。
+宣言（`Proxmox.site` が開く `named_lxc(node, ct)`。`Proxmox.NamedLxcs`）。Site はいつもの値のままで、ノードだけをコンテナのあるノードにします。値は `lxc` と同じです。本番のゲストなので、effect を分けています。`use Proxmox.Vms` や `use Proxmox.Lxcs` だけを受け取ったレシピは、名指ししたコンテナを宣言できません（コンパイルで止まる）。
 
 ```emela
 import Proxmox.{Lxc}
 
-far = Lxc(memory_mib: Some(1024), ..Proxmox.lxc_of("far", 150))
-
-Mamela.empty()
-  |> Proxmox.named_lxc(site, "pve2", far)
+## 名指ししたコンテナだけを宣言するレシピ
+fn far(px: use Proxmox.NamedLxcs) -> Mamela.Node {
+  px.named_lxc("pve2", Lxc(memory_mib: Some(1024), ..Proxmox.lxc_of("far", 150)))
+}
 ```
 
-型付きの宣言（`Proxmox.Kinds.proxmox_lxc`）では、`node` をそのノードに、`named: Some(True)` にします。
+型付きの宣言（`Proxmox.Kinds` の `proxmox_lxc`）では、`node` をそのノードに、`named: Some(True)` にします。
 
 手順:
 
@@ -285,7 +286,7 @@ guard と plan が拒むもの（何も送りません）:
 | 名指ししたコンテナが別のノードに移った（migrate） | 境界の外になる。plan は `create-lxc`（しない）として、どこにあるかを示す。`change` なら PVE-0305 がすべての apply を止める | 設定と宣言の `node` を今のノードにする |
 | 名指しした VMID が別の種類（VM）や別のゲストになった、なくなった | 境界の外になる。`change` なら PVE-0305 がすべての apply を止める | 名指しを外し、bootstrap を実行し直す（ACL が外れる） |
 | 名指ししたコンテナが Mamela の pool に入れられた | pool の権限が届いてしまうので、PVE-0302 が止める。引き継ぎもしない（`move-lxc`） | pool から外す |
-| 名指しした VMID が VMID の範囲の中 | 設定を拒む | pool に入れて `Proxmox.lxc` で宣言する |
+| 名指しした VMID が VMID の範囲の中 | 設定を拒む | pool に入れて `lxc` で宣言する |
 | `type = "qemu"` | 設定を拒む（まだ対応していない） | 名指しを外す |
 | 名指ししたコンテナのノードのメモリ・ストレージに余裕がない | そのノードで PVE-0201・0202 が止める | 余裕を作るか、宣言を小さくする |
 | 名指ししたコンテナを `delete-lxc` で消す | 拒む。guard も PVE-0304 で止め、Token に `VM.Allocate` もない | 人が手で消す（バックアップ、宣言と名指しを外して bootstrap、`pct destroy <vmid>`） |
@@ -327,8 +328,8 @@ cd terraform-dir && terraform show -json > /tmp/state.json     # OpenTofu なら
 mamela import terraform --state /tmp/state.json --providers mamela.providers.toml <pome-dir>
 ```
 
-1. `<pome-dir>/src/imported.emel` に宣言が書かれます。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型と関数を使います。
-2. 宣言で `import Imported` し、グラフに `|> Imported.imported` を足します。
+1. `<pome-dir>/src/imported.emel` に宣言が書かれます（関数 `Imported.imported(providers: use Mamela.AnyProvider)`）。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型を使い、受け取った root の `providers` で `Kinds.provider` を開きます（この Pome が自分の provider を開く）。場所は宣言に書いたとおりで、`Proxmox.site` には縛られません。
+2. 宣言で `import Imported` をし、main で `Mamela.run` の `providers` を渡します（`old = Imported.imported(providers)`）。`Proxmox.site` に渡すのと同じ `providers` です。生成モジュールが同じ `Kinds` という名前の provider が 2 つあるときは、`--provider <name> --out src/imported_<name>.emel` で provider ごとに書きます。
 3. `mamela plan` では、それぞれが「引き継ぐ対象」と表示されます（MAM-PLAN-0114）。何も変わりません。
 4. 表示された `mamela act --confirm <name> adopt-vm "ProxmoxVM <name>" <pome-dir>` で、1 つずつ引き継ぎます。まず `--confirm` なしで、送るものを確かめます。
    - **書くもの:** 説明（description）にこのプロバイダーのマーカーを書き、タグを guard の `tag` にします。Terraform が付けた説明とタグは置き換わります。それ以外は何も変えません（再起動もしない）。
@@ -341,36 +342,72 @@ mamela import terraform --state /tmp/state.json --providers mamela.providers.tom
 
 ## 使い方
 
-宣言の Pome に足します。
+宣言の Pome に足します。0.3.0 は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
 
 ```bash
-emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.2.3
+emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.0
 ```
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。
 
+宣言の main は、`Mamela.run` が渡す root の `providers` を、そのままこの Pome に渡します。`Proxmox.site(providers, site, |px| ...)` は、自分の provider（`proxmox`）を開き、その site に宣言する effect を開きます。ほかには何も宣言しません。宣言した VM とコンテナは `Mamela.Node` で返るので、そのまま `nodes.Machine` に渡せます。小さな宣言は、このように main に直接書きます（型は推論されます）。
+
 ```emela
-import Mamela.{Dhcp, Static}
-import Proxmox
+import Mamela
+import Mamela.{Static}
+import Proxmox.{Site, Vm}
 
-site = Proxmox.Site(node: "pve1", pool: "mamela", disk_storage: "local-lvm", image_storage: "local",
-  bridge: "vmbr0", tag: "mamela", vmid_min: 7000, vmid_max: 7099)
-web = Proxmox.Vm(name: "web", cpu: 2, memory_mib: 2048, disk_gib: 20, image: "ubuntu-24.04",
-  network: Static(address: "192.0.2.40/24", gateway: "192.0.2.1", dns: ["192.0.2.1"]))
+fn site() -> Site {
+  Site(node: "pve1", pool: "mamela", disk_storage: "local-lvm", image_storage: "local",
+    bridge: "vmbr0", tag: "mamela", vmid_min: 7000, vmid_max: 7099)
+}
 
-Mamela.empty()
-  |> Proxmox.vm(site, web)
-  |> Mamela.package(Proxmox.node(web), "nginx")
-  |> Mamela.service(Proxmox.node(web), "nginx", True, True)
+fn main() {
+  Mamela.run(|nodes, providers| {
+    Proxmox.site(providers, site(), |px| {
+      web = px.vm(Vm(name: "web", cpu: 2, memory_mib: 2048, disk_gib: 20, image: "ubuntu-24.04",
+        network: Static(address: "192.0.2.40/24", gateway: "192.0.2.1", dns: ["192.0.2.1"])))
+      with m = nodes.Machine(web) {
+        m.package("nginx")
+        Mamela.running(m, "nginx")
+      }
+    })
+  })
+}
 ```
 
-止めておく VM は `Proxmox.vm_stopped(site, vm)` で宣言します。作るときに起動せず、動いていれば止めます。
+- **この Pome を信用する:** root の capability を渡すのは、その Pome を信用することです。運用者は、この Pome と Mamela の Pome を、`Pome.lock` の hash で固定します（`mamela.providers.toml` の `[trusted_pomes]`。`mamela provider pin <pome-dir>` が出す行を、src を読んでから写す。Mamela の ADR 0018）。Control Plane は plan のたびに確かめ、固定と違う中身（`[replace]` のディレクトリを含む）なら拒みます（MAM-PRV-0013）。
+- **信用しないとき:** main が provider を自分で開き、それだけを `Proxmox.site_on` に渡します。中は `site` と同じです。
 
-すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にあります（`Proxmox.Kinds.proxmox_vm(graph, ProxmoxVm(...))`）。`mamela import terraform` が書く宣言は、これを使います。
+```emela
+with p = providers.Provider("proxmox") {
+  Proxmox.site_on(p, site(), |px| { ... })
+}
+```
+
+`Proxmox.site` は、要る権限の違うものを別の effect にします。使い回すため、他人に渡すためにレシピに分けるときは、宣言するものの effect だけを渡します（下の `fn containers(px: use Proxmox.Lxcs)`、`fn far(px: use Proxmox.NamedLxcs)`）。
+
+| effect | 操作（どれも、宣言したマシンを `Mamela.Node` で返す） | 宣言するもの | 要る権限と承認 |
+|---|---|---|---|
+| `Proxmox.Vms` | `vm(vm)`、`vm_stopped(vm)` | site の node・pool・VMID・ストレージ・ブリッジの VM（`ProxmoxVM`）と、そのイメージのテンプレート（`ProxmoxTemplate`） | 操作用の Token の、pool とストレージの権限（「[できること](#できること)」「[テンプレート](#テンプレート)」）。起動などの変更は、policy の `autoProviderEffects` が許さなければ承認を待つ。動いている VM の `cpu`・`memory_mib` を変えると再起動する。この宣言が作った VM を宣言から外すと、削除（`delete-vm`）が plan に出て、Control Plane のホストでだけ承認できる |
+| `Proxmox.Lxcs` | `lxc(ct)` | site の pool・VMID の中の、人が作ったコンテナ（`ProxmoxLXC`） | VM にもう付いている pool の権限。引き継ぎは明示操作 `adopt-lxc`（「[コンテナ（LXC）](#コンテナlxc)」） |
+| `Proxmox.NamedLxcs` | `named_lxc(node, ct)` | site の外の、運用者が設定で名指ししたコンテナ（`ProxmoxLXC`、`named`）。本番のゲスト | その `/vms/<vmid>` にだけ、設定の `access` の段の権限（guard の `NamedPrivileges`。`mamela eval` は pool と表示するが、マニフェストに名指しのゲストの対象がまだないため）。Mamela は消さない（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」） |
+
+- **型が言うこと:** `use Proxmox.Vms` だけを受け取ったレシピは、コンテナを宣言できません。effect を名前だけで（引数で受け取らずに）使うことも、`Proxmox.site` の外へ持ち出すこともできません。どれもコンパイルで止まります（`TestSiteCapabilitiesRefuse`）。
+- **site は宣言の中の約束です:** 中の VM とコンテナは、その site の node・pool・VMID に宣言されます。本当に境界を守るのは guard です（PVE-0304）。宣言の Site は、guard の設定と同じ値にします。capability は何の権限も与えません。何を自動で、何を承認で、何を拒むかは、今までどおり Control Plane の policy・承認・guard が決めます。
+- **止めておく VM** は `vm_stopped(vm)` で宣言します。作るときに起動せず、動いていれば止めます。
+
+すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、root の `providers` で `Kinds.provider(providers, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます（自分の provider を開く）。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
 
 `mamela.providers.toml` に、API の場所と Token を書きます。カタログは、この Pome が同梱するもの（`pome/catalogs/proxmox.json`）を名前で選びます。Mamela は、プログラムのすべての要求をこのカタログで分類します（Mamela の ADR 0008）。中身は `mamela provider catalog pome` で読めます。
 
 ```toml
+# root の capability を受け取る Pome（この Pome と Mamela の Pome）の中身の固定（Mamela の ADR 0018）。
+# 値は mamela provider pin <pome-dir> が出す Pome.lock の hash。src を読んでから写す
+[trusted_pomes]
+"github.com/ieyoukan/mamela/pome/mamela" = "h1:..."
+"github.com/ieyoukan/mamela-proxmox/pome" = "h1:..."
+
 [provider.proxmox]
 api_url = "https://pve.example:8006/api2/json"
 auth = "proxmox"
@@ -426,7 +463,7 @@ mamela provider script <pome-dir> proxmox cleanup   > cleanup.sh
 | 例 | 内容 |
 |---|---|
 | [examples/homelab](examples/homelab/src/main.emel) | VM 1 台と nginx |
-| [examples/k3s](examples/k3s/src/main.emel) | 固定アドレスの k3s（server 1 台、agent 2 台） |
+| [examples/k3s](examples/k3s/src/main.emel) | 固定アドレスの k3s（server 1 台、agent 2 台。K3s Pome 0.2.0） |
 
 値は架空です。実際の値は、公開しない場所の宣言に書きます。
 

@@ -24,7 +24,7 @@ manifest = "h1:DNiPwwNFjTdMcEaHiJI4TGlTjeixmO8hEUTIfse3I94="
 
 [[pome]]
 path = "github.com/ieyoukan/mamela/pome/mamela"
-version = "v0.3.0"
-commit = "30cbc98002d65bdeead7fc1ebe5102fc01a87f7b"
-hash = "h1:zh3AVBk7uk1kfPd2d3cPerJDvzi5JJIn8e1PTsfkQKg="
-manifest = "h1:2e/aLWL7VHOpyw4B1WIq/sgh8ALIqjcvPKB4j+XyOos="
+version = "v0.5.0"
+commit = "4c3ab90424c7f6339d4b679a4c8646c44d0a58c8"
+hash = "h1:+//HVfCC5L/KdchhuRHSk1Oe5w6fIa6aeHmoaywrVJ8="
+manifest = "h1:DQUiIcUSbnvDbSf9t960qfnEk67sZyUH2vxRH4i1PqM="
