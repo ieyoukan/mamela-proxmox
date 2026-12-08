@@ -329,7 +329,7 @@ target = "wasm"
 // runMamela runs the mamela command of the Mamela this module requires.
 func runMamela(t *testing.T, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"tool", "mamela"}, args...)...)
+	cmd := exec.Command("go", append([]string{"tool", "-modfile=../tools.mod", "mamela"}, args...)...)
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

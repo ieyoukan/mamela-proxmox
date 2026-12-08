@@ -37,5 +37,5 @@ TOML
 # The typed declarations of the kinds (src/kinds.emel, module Proxmox.Kinds), generated from the
 # program's manifest: what `mamela import terraform` writes declarations with. src/lib.emel is written
 # by hand. It needs Mamela's toolchain (emela, wasmtime): MAMELA_TOOLCHAIN_DIR, or .tools/bin above.
-GOWORK=off go tool mamela provider pome --out src/kinds.emel pome >/dev/null
+GOWORK=off go tool -modfile=tools.mod mamela provider pome --out src/kinds.emel pome >/dev/null
 echo "$out $sum (version $version)"
