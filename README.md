@@ -328,8 +328,8 @@ cd terraform-dir && terraform show -json > /tmp/state.json     # OpenTofu なら
 mamela import terraform --state /tmp/state.json --providers mamela.providers.toml <pome-dir>
 ```
 
-1. `<pome-dir>/src/imported.emel` に宣言が書かれます（関数 `Imported.imported(proxmox: use Mamela.Provided)`）。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型を使い、受け取った provider で `Kinds.provider` を自分で開きます。場所は宣言に書いたとおりで、`Proxmox.site` には縛られません。
-2. 宣言で `import Imported` をし、main が開いた provider を渡します（`with p = providers.Provider("proxmox") { old = Imported.imported(p) }`）。`Proxmox.site` と同じ `p` を渡せます。生成モジュールが同じ `Kinds` という名前の provider が 2 つあるときは、`--provider <name> --out src/imported_<name>.emel` で provider ごとに書きます。
+1. `<pome-dir>/src/imported.emel` に宣言が書かれます（関数 `Imported.imported(providers: use Mamela.AnyProvider)`）。この Pome の生成モジュール `Proxmox.Kinds`（`pome/src/kinds.emel`）の型を使い、受け取った root の `providers` で `Kinds.provider` を開きます（この Pome が自分の provider を開く）。場所は宣言に書いたとおりで、`Proxmox.site` には縛られません。
+2. 宣言で `import Imported` をし、main で `Mamela.run` の `providers` を渡します（`old = Imported.imported(providers)`）。`Proxmox.site` に渡すのと同じ `providers` です。生成モジュールが同じ `Kinds` という名前の provider が 2 つあるときは、`--provider <name> --out src/imported_<name>.emel` で provider ごとに書きます。
 3. `mamela plan` では、それぞれが「引き継ぐ対象」と表示されます（MAM-PLAN-0114）。何も変わりません。
 4. 表示された `mamela act --confirm <name> adopt-vm "ProxmoxVM <name>" <pome-dir>` で、1 つずつ引き継ぎます。まず `--confirm` なしで、送るものを確かめます。
    - **書くもの:** 説明（description）にこのプロバイダーのマーカーを書き、タグを guard の `tag` にします。Terraform が付けた説明とタグは置き換わります。それ以外は何も変えません（再起動もしない）。
@@ -350,7 +350,7 @@ emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.0
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。
 
-宣言の main は、`Mamela.run` が渡す root の `providers` で provider を開き、この Pome にはその provider だけを渡します。この Pome が root の capability を受け取ることはありません。`Proxmox.site(p, site, |px| ...)` は、その site に宣言する effect を開きます。宣言した VM とコンテナは `Mamela.Node` で返るので、そのまま `nodes.Machine` に渡せます。
+宣言の main は、`Mamela.run` が渡す root の `providers` を、そのままこの Pome に渡します。`Proxmox.site(providers, site, |px| ...)` は、自分の provider（`proxmox`）を開き、その site に宣言する effect を開きます。ほかには何も宣言しません。宣言した VM とコンテナは `Mamela.Node` で返るので、そのまま `nodes.Machine` に渡せます。小さな宣言は、このように main に直接書きます（型は推論されます）。
 
 ```emela
 import Mamela
@@ -364,26 +364,28 @@ fn site() -> Site {
 
 fn main() {
   Mamela.run(|nodes, providers| {
-    with p = providers.Provider("proxmox") {
-      Proxmox.site(p, site(), |px| {
-        web = vms(px)
-        with m = nodes.Machine(web) {
-          m.package("nginx")
-          Mamela.running(m, "nginx")
-        }
-      })
-    }
+    Proxmox.site(providers, site(), |px| {
+      web = px.vm(Vm(name: "web", cpu: 2, memory_mib: 2048, disk_gib: 20, image: "ubuntu-24.04",
+        network: Static(address: "192.0.2.40/24", gateway: "192.0.2.1", dns: ["192.0.2.1"])))
+      with m = nodes.Machine(web) {
+        m.package("nginx")
+        Mamela.running(m, "nginx")
+      }
+    })
   })
-}
-
-## site の VM（とそのテンプレート）だけを宣言できるレシピ
-fn vms(px: use Proxmox.Vms) -> Mamela.Node {
-  px.vm(Vm(name: "web", cpu: 2, memory_mib: 2048, disk_gib: 20, image: "ubuntu-24.04",
-    network: Static(address: "192.0.2.40/24", gateway: "192.0.2.1", dns: ["192.0.2.1"])))
 }
 ```
 
-`Proxmox.site` は、要る権限の違うものを別の effect にします。レシピには、宣言するものの effect だけを渡します。
+- **この Pome を信用する:** root の capability を渡すのは、その Pome を信用することです。運用者は、この Pome と Mamela の Pome を、`Pome.lock` の hash で固定します（`mamela.providers.toml` の `[trusted_pomes]`。`mamela provider pin <pome-dir>` が出す行を、src を読んでから写す。Mamela の ADR 0018）。Control Plane は plan のたびに確かめ、固定と違う中身（`[replace]` のディレクトリを含む）なら拒みます（MAM-PRV-0013）。
+- **信用しないとき:** main が provider を自分で開き、それだけを `Proxmox.site_on` に渡します。中は `site` と同じです。
+
+```emela
+with p = providers.Provider("proxmox") {
+  Proxmox.site_on(p, site(), |px| { ... })
+}
+```
+
+`Proxmox.site` は、要る権限の違うものを別の effect にします。使い回すため、他人に渡すためにレシピに分けるときは、宣言するものの effect だけを渡します（下の `fn containers(px: use Proxmox.Lxcs)`、`fn far(px: use Proxmox.NamedLxcs)`）。
 
 | effect | 操作（どれも、宣言したマシンを `Mamela.Node` で返す） | 宣言するもの | 要る権限と承認 |
 |---|---|---|---|
@@ -395,11 +397,17 @@ fn vms(px: use Proxmox.Vms) -> Mamela.Node {
 - **site は宣言の中の約束です:** 中の VM とコンテナは、その site の node・pool・VMID に宣言されます。本当に境界を守るのは guard です（PVE-0304）。宣言の Site は、guard の設定と同じ値にします。capability は何の権限も与えません。何を自動で、何を承認で、何を拒むかは、今までどおり Control Plane の policy・承認・guard が決めます。
 - **止めておく VM** は `vm_stopped(vm)` で宣言します。作るときに起動せず、動いていれば止めます。
 
-すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、同じ provider で `Kinds.provider(p, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
+すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、root の `providers` で `Kinds.provider(providers, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます（自分の provider を開く）。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
 
 `mamela.providers.toml` に、API の場所と Token を書きます。カタログは、この Pome が同梱するもの（`pome/catalogs/proxmox.json`）を名前で選びます。Mamela は、プログラムのすべての要求をこのカタログで分類します（Mamela の ADR 0008）。中身は `mamela provider catalog pome` で読めます。
 
 ```toml
+# root の capability を受け取る Pome（この Pome と Mamela の Pome）の中身の固定（Mamela の ADR 0018）。
+# 値は mamela provider pin <pome-dir> が出す Pome.lock の hash。src を読んでから写す
+[trusted_pomes]
+"github.com/ieyoukan/mamela/pome/mamela" = "h1:..."
+"github.com/ieyoukan/mamela-proxmox/pome" = "h1:..."
+
 [provider.proxmox]
 api_url = "https://pve.example:8006/api2/json"
 auth = "proxmox"

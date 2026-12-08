@@ -5,9 +5,10 @@
 # ([provider.proxmox.guard] in mamela.providers.toml): the guard refuses a change outside it.
 #
 # `Mamela.run` gives the body two root capabilities, `nodes` and `providers`, which declare nothing
-# themselves. The body opens the Proxmox provider for the Proxmox Pome, which declares the VM on the
-# site (`Proxmox.site`), and the VM as a machine (`nodes.Machine`) for the recipe `web`, which may
-# declare packages and services on it and nothing else (ADR 0017 of Mamela).
+# themselves. The body gives `providers` to the Proxmox Pome, a Pome the operator trusts (ADR 0018 of
+# Mamela), which opens its own provider and declares the VM on the site (`Proxmox.site`), and opens
+# the VM as a machine (`nodes.Machine`) for the recipe `web`, which may declare packages and services
+# on it and nothing else (ADR 0017). A small declaration can write everything in `main` instead.
 
 import Mamela
 import Mamela.{Dhcp}
@@ -28,23 +29,21 @@ fn site() -> Site {
 
 fn main() {
   Mamela.run(|nodes, providers| {
-    with p = providers.Provider("proxmox") {
-      Proxmox.site(p, site(), |px| {
-        vm = px.vm(
-          Vm(
-            name: "web",
-            cpu: 1,
-            memory_mib: 1024,
-            disk_gib: 10,
-            image: "ubuntu-24.04",
-            network: Dhcp,
-          ),
-        )
-        with server = nodes.Machine(vm) {
-          web(server)
-        }
-      })
-    }
+    Proxmox.site(providers, site(), |px| {
+      vm = px.vm(
+        Vm(
+          name: "web",
+          cpu: 1,
+          memory_mib: 1024,
+          disk_gib: 10,
+          image: "ubuntu-24.04",
+          network: Dhcp,
+        ),
+      )
+      with server = nodes.Machine(vm) {
+        web(server)
+      }
+    })
   })
 }
 

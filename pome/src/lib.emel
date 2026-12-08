@@ -3,14 +3,24 @@
 ## Proxmox only through Mamela, which holds the token, checks every request and makes the files a
 ## VM is created from: the pinned cloud image and the VM's mamelet seed.
 ##
-## A declaration opens the provider with its root `providers`, and gives this Pome that provider only,
-## with the site to declare on (ADR 0017 of Mamela). This Pome never gets more than the provider:
+## A declaration gives this Pome the root capability `providers` of `Mamela.run` and the site to
+## declare on, and the Pome opens its own provider ("proxmox") with it and declares nothing else
+## (ADR 0017 and 0018 of Mamela):
 ##
-##     with p = providers.Provider("proxmox") {
-##       Proxmox.site(p, site, |px| {
+##     Mamela.run(|nodes, providers| {
+##       Proxmox.site(providers, site, |px| {
 ##         web = px.vm(Vm(...))
 ##         with m = nodes.Machine(web) { ... }
 ##       })
+##     })
+##
+## Giving a Pome a root capability is trusting it: the operator pins this Pome, as it pins Mamela's,
+## by its hash in Pome.lock (`[trusted_pomes]` in mamela.providers.toml, `mamela provider pin`), and
+## the Control Plane refuses a plan whose Pome is not the pinned one. An operator who does not trust
+## it opens the provider in `main` and gives it only that, with `site_on`:
+##
+##     with p = providers.Provider("proxmox") {
+##       Proxmox.site_on(p, site, |px| { ... })
 ##     }
 ##
 ## `site` opens one effect for each boundary of what it declares, because each needs other
@@ -28,7 +38,7 @@
 ## Mamela sends it (PVE-0304), whatever a declaration says.
 ##
 ## A machine is a node: each operation that declares one gives it back, to open `nodes.Machine` on
-## (packages, services and files), or `nodes.Extend` for k3s with the K3s Pome.
+## (packages, services and files), or to give the K3s Pome (`K3s.machine(nodes, node, ...)`).
 ##
 ## A VM is a linked clone of a template of its image: `vm` declares the template too (the same way
 ## for every VM of the image on the node, which Mamela takes as one resource). Mamela makes the
@@ -44,7 +54,8 @@
 ## The typed declarations of every kind, generated from the provider's manifest, are in
 ## `Proxmox.Kinds` (src/kinds.emel): they declare anywhere, bound to no site, and `mamela import
 ## terraform` writes the VMs it imports with them. With `import Proxmox.Kinds`, a declaration opens
-## them with the same provider: `Kinds.provider(p, |kinds| ...)`. They draw none of the lines above:
+## them with its root `providers` too: `Kinds.provider(providers, |kinds| ...)`. They draw none of
+## the lines above:
 ## `Kinds.ProxmoxLxcs` declares a container in the pool and a named one alike (`named: Some(True)`),
 ## and `Kinds.ProxmoxVms` a VM on any node and pool. Give recipes the effects of `site` (`Vms`,
 ## `Lxcs`, `NamedLxcs`) instead, so that their types say which.
@@ -201,8 +212,8 @@ pub effect NamedLxcs {
   fn named_lxc(node: String, ct: Lxc) -> Mamela.Node
 }
 
-## The site's VMs and containers, declared with the provider that `main` opened for this Pome. Not
-## public: only `site` opens it, as a named item.
+## The site's VMs and containers, declared with the provider. Not public: only `site` and `site_on`
+## open it, as a named item.
 handler OnSite(p: use Mamela.Provided, site: Site): Vms + Lxcs + NamedLxcs {
   init(p: use Mamela.Provided, site: Site) {
     Self(p:, site:)
@@ -225,10 +236,31 @@ handler OnSite(p: use Mamela.Provided, site: Site): Vms + Lxcs + NamedLxcs {
   }
 }
 
-## Opens the VMs and containers of `site` for `body`, with `p`, the provider that `main` opened for
-## this Pome (`with p = providers.Provider("proxmox") { ... }`). Give a recipe only the effects it
-## declares with: `Vms`, `Lxcs` or `NamedLxcs`.
-pub fn site[A](p: use Mamela.Provided, site: Site, body: fn(use Vms + Lxcs + NamedLxcs) -> A) -> A {
+## Opens the VMs and containers of `site` for `body`, with the root capability `providers` of
+## `Mamela.run`: this Pome opens its own provider ("proxmox") with it, and declares nothing else. Give
+## a recipe only the effects it declares with: `Vms`, `Lxcs` or `NamedLxcs`. A Pome given a root
+## capability is one the operator trusts (ADR 0018 of Mamela: `[trusted_pomes]` pins it by its hash
+## in Pome.lock); without that trust, `main` opens the provider itself and uses `site_on`.
+pub fn site[A](
+  providers: use Mamela.AnyProvider,
+  site: Site,
+  body: fn(use Vms + Lxcs + NamedLxcs) -> A,
+) -> A {
+  with p = providers.Provider(PROVIDER) {
+    with px = OnSite(p, site) {
+      body(px)
+    }
+  }
+}
+
+## Opens the VMs and containers of `site` for `body`, as `site` does, with `p`, the provider that
+## `main` opened for this Pome itself (`with p = providers.Provider("proxmox") { ... }`): the form for
+## an operator who does not trust this Pome with `providers`.
+pub fn site_on[A](
+  p: use Mamela.Provided,
+  site: Site,
+  body: fn(use Vms + Lxcs + NamedLxcs) -> A,
+) -> A {
   with px = OnSite(p, site) {
     body(px)
   }

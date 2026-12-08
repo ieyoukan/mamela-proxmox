@@ -6,10 +6,12 @@
 #
 # The sha256 is the release's, for linux/amd64 (sha256sum-amd64.txt of the release).
 #
-# The Proxmox Pome declares the VMs on the site (`Proxmox.site`). On each VM, `main` opens two
-# capabilities (ADR 0017 of Mamela): an extension for the K3s Pome with the kind `NodeK3s` only
-# (`nodes.Extend`: no manifests, which k3s would apply with cluster-admin rights), and the machine
-# (`nodes.Machine`) for the recipe that starts k3s, which may declare services and nothing else.
+# `main` gives the root capabilities to the Pomes the operator trusts (ADR 0018 of Mamela): the
+# Proxmox Pome opens its own provider with `providers` and declares the VMs on the site
+# (`Proxmox.site`), and the K3s Pome opens its own kinds on each VM with `nodes` (`K3s.machine`). The
+# server gives back its cluster, which the agents join. `main` opens each VM as a machine
+# (`nodes.Machine`) for the recipe that starts k3s, which may declare services and nothing else
+# (ADR 0017).
 
 import Mamela
 import Mamela.{Static}
@@ -42,31 +44,23 @@ fn vm(name: String, memory_mib: Int, address: String) -> Vm {
 
 fn main() {
   Mamela.run(|nodes, providers| {
-    with p = providers.Provider("proxmox") {
-      Proxmox.site(p, site(), |px| {
-        server = px.vm(vm("k3s-server", 2048, "192.0.2.40/24"))
-        agent1 = px.vm(vm("k3s-agent-1", 1536, "192.0.2.41/24"))
-        agent2 = px.vm(vm("k3s-agent-2", 1536, "192.0.2.42/24"))
-        cluster = with ext = nodes.Extend(server, ["NodeK3s"]) {
-          K3s.machine(ext, |k3s| k3s.server(K3S_VERSION, K3S_SHA256))
-        }
-        with ext = nodes.Extend(agent1, ["NodeK3s"]) {
-          K3s.machine(ext, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
-        }
-        with ext = nodes.Extend(agent2, ["NodeK3s"]) {
-          K3s.machine(ext, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
-        }
-        with m = nodes.Machine(server) {
-          k3s_running(m)
-        }
-        with m = nodes.Machine(agent1) {
-          k3s_running(m)
-        }
-        with m = nodes.Machine(agent2) {
-          k3s_running(m)
-        }
-      })
-    }
+    Proxmox.site(providers, site(), |px| {
+      server = px.vm(vm("k3s-server", 2048, "192.0.2.40/24"))
+      agent1 = px.vm(vm("k3s-agent-1", 1536, "192.0.2.41/24"))
+      agent2 = px.vm(vm("k3s-agent-2", 1536, "192.0.2.42/24"))
+      cluster = K3s.machine(nodes, server, |k3s| k3s.server(K3S_VERSION, K3S_SHA256))
+      K3s.machine(nodes, agent1, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
+      K3s.machine(nodes, agent2, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
+      with m = nodes.Machine(server) {
+        k3s_running(m)
+      }
+      with m = nodes.Machine(agent1) {
+        k3s_running(m)
+      }
+      with m = nodes.Machine(agent2) {
+        k3s_running(m)
+      }
+    })
   })
 }
 
