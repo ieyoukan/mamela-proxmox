@@ -1,6 +1,6 @@
 [pome]
 name = "github.com/ieyoukan/mamela-proxmox/pome"
-version = "0.3.1"
+version = "0.3.2"
 emela = "0.29.0"
 module = "Proxmox"
 

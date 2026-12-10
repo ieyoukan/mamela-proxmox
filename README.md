@@ -418,10 +418,10 @@ mamela import terraform --state /tmp/state.json --providers mamela.providers.tom
 
 ## 使い方
 
-宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で、既存の VM の `named_vm` を足しました）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
+宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で既存の VM の `named_vm` を足し、0.3.2 でメモリを使わない変更を空きメモリの下限で止めないようにしました）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
 
 ```bash
-emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.1
+emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.2
 ```
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。

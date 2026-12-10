@@ -488,10 +488,16 @@ func Check(s GuardSettings, m protocol.Manifest, f *Facts, changes []protocol.Ch
 	byNode := s.byNode(changes)
 	n := NeedOf(byNode[s.Node], f.Guests, s.DiskStorage)
 	left := (f.MemAvailable >> 20) - n.MemoryMiB
-	if left < s.MinHostMemAvailableMiB {
+	switch {
+	case left < s.MinHostMemAvailableMiB && n.MemoryMiB <= 0:
+		// The changes take no memory: they cannot leave less than there is. Low memory is said,
+		// and does not stop a change that does not add to it (a tag, a description).
+		add("PVE-0201", protocol.SeverityWarn, "only %d MiB is available on %s (minimum %d MiB); the changes take no memory, so they go ahead",
+			left, s.Node, s.MinHostMemAvailableMiB)
+	case left < s.MinHostMemAvailableMiB:
 		add("PVE-0201", block, "only %d MiB would remain available on %s after the changes' %d MiB (minimum %d MiB): free memory or lower min_host_mem_available_mib",
 			left, s.Node, n.MemoryMiB, s.MinHostMemAvailableMiB)
-	} else {
+	default:
 		add("PVE-0201", ok, "%d MiB would remain available on %s after the changes' %d MiB", left, s.Node, n.MemoryMiB)
 	}
 	if f.DiskTotal <= 0 {
@@ -583,7 +589,10 @@ func checkNamedNode(s GuardSettings, node string, r Room, n Need) []protocol.Fin
 		return []protocol.Finding{finding("PVE-0003", block, "node %s (of named guests) is not online: their changes cannot be made", node)}
 	}
 	var out []protocol.Finding
-	if left := (r.MemAvailable >> 20) - n.MemoryMiB; left < s.MinHostMemAvailableMiB {
+	if left := (r.MemAvailable >> 20) - n.MemoryMiB; left < s.MinHostMemAvailableMiB && n.MemoryMiB <= 0 {
+		out = append(out, finding("PVE-0201", protocol.SeverityWarn, "only %d MiB is available on %s (minimum %d MiB); the named guests' changes take no memory, so they go ahead",
+			left, node, s.MinHostMemAvailableMiB))
+	} else if left < s.MinHostMemAvailableMiB {
 		out = append(out, finding("PVE-0201", block, "only %d MiB would remain available on %s after the named guests' changes' %d MiB (minimum %d MiB): "+
 			"free memory or lower min_host_mem_available_mib", left, node, n.MemoryMiB, s.MinHostMemAvailableMiB))
 	} else {
