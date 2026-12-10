@@ -214,6 +214,7 @@
         "digest",
         "ide2",
         "memory",
+        "onboot",
         "tags"
       ],
       "precondition": "digest",
@@ -228,7 +229,13 @@
           "name": "memoryMiB",
           "format": "count"
         }
-      ]
+      ],
+      "values": {
+        "onboot": [
+          "0",
+          "1"
+        ]
+      }
     },
     {
       "method": "PUT",
@@ -246,7 +253,12 @@
           "name": "diskGiB",
           "format": "size"
         }
-      ]
+      ],
+      "values": {
+        "disk": [
+          "scsi0"
+        ]
+      }
     },
     {
       "method": "GET",
