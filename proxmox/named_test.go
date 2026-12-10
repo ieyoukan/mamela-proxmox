@@ -70,8 +70,7 @@ func TestParseNamedSettings(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ named, why string }{
 		"in the range":   {`{"node":"pve2","vmid":7005,"type":"lxc","access":"observe"}`, "put the guest in pool lab"},
-		"a VM":           {`{"node":"pve2","vmid":150,"type":"qemu","access":"observe"}`, "naming a VM (qemu) is not supported yet"},
-		"another type":   {`{"node":"pve2","vmid":150,"type":"vm","access":"observe"}`, `type "vm" is not lxc`},
+		"another type":   {`{"node":"pve2","vmid":150,"type":"vm","access":"observe"}`, `type "vm" is not lxc (a container, declared with Proxmox.named_lxc) or qemu`},
 		"no access":      {`{"node":"pve2","vmid":150,"type":"lxc"}`, `access "" is not "observe"`},
 		"another access": {`{"node":"pve2","vmid":150,"type":"lxc","access":"admin"}`, `access "admin"`},
 		"no node":        {`{"vmid":150,"type":"lxc","access":"observe"}`, "node is required"},
@@ -207,7 +206,7 @@ func TestNamedGuard(t *testing.T) {
 		{"observed only", namedSettings(AccessObserve), nil, []protocol.Change{adoptNamed("pve2", "150")}, "PVE-0304", `set access = "change"`},
 		{"on another node than named", s, nil, []protocol.Change{adoptNamed("pve3", "150")}, "PVE-0304", `node "pve3" is not pve2, where guest 150 is named`},
 		{"a VM's change", s, nil, []protocol.Change{{Resource: "ProxmoxVM x", Kind: Kind, Op: OpStart, IDs: map[string]string{"node": "pve2", "vmid": "150"},
-			Requests: []protocol.Approved{req(startVM, nil)}}}, "PVE-0304", "only a container's (ProxmoxLXC) changes"},
+			Requests: []protocol.Approved{req(startVM, nil)}}}, "PVE-0304", "only a ProxmoxLXC's changes may reach it"},
 		{"tags without the tag", s, nil, []protocol.Change{namedChange(OpAdoptLXC, "pve2", "150",
 			req(setLXCMarker, map[string][]string{"description": {"x"}, "tags": {"handmade"}, "digest": {"n"}}))}, "PVE-0304", "do not keep mamela-lab"},
 		{"root filesystem elsewhere", s, func(f *Facts) { f.Guests[3].DiskStorage = "local-zfs" }, []protocol.Change{grow}, "PVE-0304", `on storage "local-zfs"`},
@@ -251,11 +250,12 @@ func TestNamedGuard(t *testing.T) {
 	}
 }
 
-// After an apply, the guard treats a named container as inside (it changed: it was adopted), and
-// still checks every other guest outside the boundary, its neighbour on the same node included.
+// After an apply, the guard treats a named container as inside (it changed: it was adopted, and
+// started by a change of the apply), and still checks every other guest outside the boundary, its
+// neighbour on the same node included.
 func TestNamedGuardAfter(t *testing.T) {
 	s := namedSettings(AccessChange)
-	before := NewBaseline(s, namedFacts(s))
+	before := NewBaseline(s, namedFacts(s), nil)
 	var outside []int64
 	for _, g := range before.Guests {
 		outside = append(outside, g.VMID)
@@ -263,6 +263,7 @@ func TestNamedGuardAfter(t *testing.T) {
 	if !slices.Equal(outside, []int64{100, 101, 151}) {
 		t.Fatalf("the baseline holds %v, want the guests outside the boundary (not named 150)", outside)
 	}
+	before = NewBaseline(s, namedFacts(s), []protocol.Change{namedChange(OpStartLXC, "pve2", "150", req(startLXC, nil))})
 	adopted := namedFacts(s)
 	adopted.Guests[3].ConfigDigest, adopted.Guests[3].Status = "adopted", "running"
 	if fs := Compare(s, before, adopted); len(codes(fs, protocol.SeverityBlock)) > 0 || !slices.Contains(codes(fs, protocol.SeverityOK), "PVE-0400") {
@@ -276,7 +277,7 @@ func TestNamedGuardAfter(t *testing.T) {
 	// Not where it is named (migrated before the apply), it is outside, and checked.
 	migrated := namedFacts(s)
 	migrated.Guests[3].Node = "pve3"
-	before = NewBaseline(s, migrated)
+	before = NewBaseline(s, migrated, nil)
 	if !slices.ContainsFunc(before.Guests, func(g Guest) bool { return g.VMID == 150 }) {
 		t.Errorf("a named guest not where it is named is outside: %+v", before.Guests)
 	}
@@ -475,7 +476,7 @@ func TestNamedLXCRefused(t *testing.T) {
 	got := observe(t, world, protocol.ObserveParams{Resources: []protocol.Resource{namedDecl("vm", "pve2", 152, ""),
 		namedDecl("elsewhere", "pve3", 150, ""), namedDecl("none", "pve2", 153, "")}})
 	for id, why := range map[string]string{
-		"ProxmoxLXC vm":        "a VM cannot be named and adopted by its VMID (yet)",
+		"ProxmoxLXC vm":        "is a VM (qemu), not a container: declare it with Proxmox.named_vm",
 		"ProxmoxLXC elsewhere": "on node pve2, and the declaration names it on pve3",
 		"ProxmoxLXC none":      `[[provider.proxmox.guard.named]]: node "pve2", vmid 153, type "lxc"`,
 	} {

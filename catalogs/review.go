@@ -38,17 +38,20 @@ var Reviewed = map[string]Review{
 		Why:      "allocates a VM and its disks",
 		Measures: []protocol.Measure{cpu, memory, {Param: "scsi0", Name: protocol.MeasureDiskGiB, Format: protocol.FormatDrive}}},
 	"PUT /nodes/{node}/qemu/{vmid}/config": {Handler: "update_vm", Effect: protocol.EffectChange,
-		Why: "changes the configuration in place; only the parameters listed can be sent (vCPUs, memory, tags, the description " +
-			"and the seed's CD-ROM): none removes or replaces a disk",
-		Precondition: "digest", Measures: []protocol.Measure{cpu, memory}},
+		Why: "changes the configuration in place; only the parameters listed can be sent (vCPUs, memory, start at boot, tags, the " +
+			"description and the seed's CD-ROM): none removes, detaches or replaces a disk (no scsiN but the seed's ide2, no delete). " +
+			"Proxmox keeps new vCPUs and memory of a running VM pending until it next starts, unless its hotplug applies them",
+		Precondition: "digest", Measures: []protocol.Measure{cpu, memory}, Values: map[string][]string{"onboot": {"0", "1"}}},
 	"POST /nodes/{node}/qemu/{vmid}/template": {Handler: "template", Effect: protocol.EffectChange,
 		Why: "converts a VM into a template in place: its disk becomes the read-only base of linked clones; no data is lost"},
 	"POST /nodes/{node}/qemu/{template}/clone": {Handler: "clone_vm", Effect: protocol.EffectCreate,
 		Why:    "makes a new VM (the change's newid) whose disk is a thin snapshot of the template's; only linked clones (full=0)",
 		Values: map[string][]string{"full": {"0"}}, Bind: []string{"newid"}},
 	"PUT /nodes/{node}/qemu/{vmid}/resize": {Handler: "resize_vm", Effect: protocol.EffectChange,
-		Why:          "grows a disk and keeps its data: Proxmox refuses a smaller size",
-		Precondition: "digest", Measures: []protocol.Measure{{Param: "size", Name: protocol.MeasureDiskGiB, Format: protocol.FormatSize}}},
+		Why: "grows a disk and keeps its data: Proxmox refuses a smaller size; only the disk scsi0 (disk=scsi0), never another " +
+			"(a volume proxmox-csi attached, the cloud-init drive)",
+		Precondition: "digest", Measures: []protocol.Measure{{Param: "size", Name: protocol.MeasureDiskGiB, Format: protocol.FormatSize}},
+		Values: map[string][]string{"disk": {"scsi0"}}},
 	"POST /nodes/{node}/qemu/{vmid}/status/start":    {Handler: "vm_start"},
 	"POST /nodes/{node}/qemu/{vmid}/status/shutdown": {Handler: "vm_shutdown"},
 	"POST /nodes/{node}/qemu/{vmid}/status/stop":     {Handler: "vm_stop"},

@@ -144,17 +144,21 @@ func TestConformance(t *testing.T) {
 	})
 }
 
-// namedGuardSettings are the cases' settings with container 150 on node pve2 named into the
-// boundary (outside the pool and the range), to adopt and change.
+// namedGuardSettings are the cases' settings with container 150 on node pve2 and VM 160 on node pve3
+// named into the boundary (outside the pool and the range), to adopt and change.
 var namedGuardSettings = []byte(strings.TrimSuffix(string(guardSettings), "}") +
-	`,"named":[{"node":"pve2","vmid":150,"type":"lxc","access":"change"}]}`)
+	`,"named":[{"node":"pve2","vmid":150,"type":"lxc","access":"change"},{"node":"pve3","vmid":160,"type":"qemu","access":"change"}]}`)
 
-// The provider passes the conformance suite with a named container too (on another node, in no
-// pool, out of the range): declared by its VMID, adopted where it is, managed, restarted and
-// stopped through the host and the catalog the Pome ships, while someone else's container beside
-// it is left alone. A running container in the pool is deleted by hand (shut down, then deleted). The guard around the converge finds nothing to block: the token holds exactly
-// the grants (the named one's on /vms/150 only), and the named container is where it is named.
-// (The suite's guard sees no changes; named_test.go checks the changes against the boundary.)
+// The provider passes the conformance suite with a named container and a named VM too (each on
+// another node, in no pool, out of the range): declared by its VMID, adopted where it is, managed,
+// restarted and stopped through the host and the catalog the Pome ships, while someone else's
+// guest beside it is left alone. A running container in the pool is deleted by hand (shut down,
+// then deleted). The named VM carries a volume of proxmox-csi and a cloud-init drive, which Mamela
+// never touches. The guard around the converge finds nothing to block: the token holds exactly the
+// grants (the named ones' on /vms/150 and /vms/160 only), and the named guests are where they are
+// named, running as they were. (The suite's guard sees no changes, so the named guests start
+// running: a named guest started or restarted by no change of the apply blocks the guard after it.
+// named_test.go and named_vm_test.go check the changes against the boundary.)
 func TestConformanceNamed(t *testing.T) {
 	s, err := proxmox.ParseGuardSettings(namedGuardSettings)
 	if err != nil {
@@ -169,8 +173,8 @@ func TestConformanceNamed(t *testing.T) {
 				f.Permissions[g.Path][p] = 1
 			}
 		}
-		if len(f.Permissions["/vms/150"]) == 0 {
-			panic("no grant on the named container")
+		if len(f.Permissions["/vms/150"]) == 0 || len(f.Permissions["/vms/160"]) == 0 {
+			panic("no grant on a named guest")
 		}
 		return f
 	}
@@ -186,20 +190,49 @@ func TestConformanceNamed(t *testing.T) {
 		Cases: []providertest.Case{
 			{Name: "named-container", Desired: []protocol.Resource{far, ct("dns", 7000, `"cores":2`)},
 				World: func(api http.Handler) {
-					f := api.(*fakepve.Server)
-					named := handmadeCT(150, "far", false)
-					named.Node, named.Pool = "pve2", ""
-					f.Put(named)
-					neighbour := handmadeCT(151, "neighbour", true)
-					neighbour.Node, neighbour.Pool = "pve2", ""
-					f.Put(neighbour)
+					f := namedWorld(api)
 					f.Put(handmadeCT(7000, "dns", true))
 				},
 				Explicit: []providertest.Explicit{{Op: proxmox.OpAdoptLXC, Resource: "ProxmoxLXC far"}, {Op: proxmox.OpAdoptLXC, Resource: "ProxmoxLXC dns"},
 					{Op: proxmox.OpRebootLXC, Resource: "ProxmoxLXC far"}, {Op: proxmox.OpStopLXC, Resource: "ProxmoxLXC far"},
 					{Op: proxmox.OpDeleteLXC, Resource: "ProxmoxLXC dns"}}},
+			// A production VM made by Terraform: adopted where it is, its boot disk grown and its
+			// configuration changed without a restart, restarted and stopped by hand.
+			{Name: "named-vm", Desired: []protocol.Resource{existingVM("k3s-a", "pve3", 160, `"cores":4,"memoryMib":8192,"diskGib":40,"onboot":true`)},
+				World: func(api http.Handler) { namedWorld(api) },
+				Explicit: []providertest.Explicit{{Op: proxmox.OpAdopt, Resource: "ProxmoxExistingVM k3s-a"},
+					{Op: proxmox.OpReboot, Resource: "ProxmoxExistingVM k3s-a"}, {Op: proxmox.OpStop, Resource: "ProxmoxExistingVM k3s-a"}}},
 		},
 	})
+}
+
+// namedWorld puts the named guests in the fake cluster, each with someone else's guest beside it:
+// container 150 on pve2, and VM 160 on pve3 (a production VM made by Terraform, with a volume of
+// proxmox-csi and its cloud-init drive). Both run, so the guard after a converge that does not
+// declare them finds them as they were.
+func namedWorld(api http.Handler) *fakepve.Server {
+	f := api.(*fakepve.Server)
+	named := handmadeCT(150, "far", true)
+	named.Node, named.Pool = "pve2", ""
+	f.Put(named)
+	neighbour := handmadeCT(151, "neighbour", true)
+	neighbour.Node, neighbour.Pool = "pve2", ""
+	f.Put(neighbour)
+	f.Put(fakepve.VM{VMID: 160, Name: "k3s-a", Node: "pve3", Cores: 2, Memory: 4096, DiskGiB: 32, Running: true, Uptime: 86400,
+		Tags: "k3s", Description: "made with Terraform\n", Net0: "virtio=BC:24:11:00:01:60,bridge=vmbr0",
+		Drives: map[string]string{"scsi1": "local-lvm:vm-9999-pvc-0a1b2c3d,size=10G", "ide2": "local-lvm:vm-160-cloudinit,media=cdrom"}})
+	f.Put(fakepve.VM{VMID: 161, Name: "neighbour", Node: "pve3", Cores: 2, Memory: 2048, DiskGiB: 20, Running: true, Uptime: 90000,
+		Description: "someone else's\n"})
+	return f
+}
+
+// existingVM is an existing VM named on its node by its VMID (Proxmox.named_vm).
+func existingVM(name, node string, vmid int, rest string) protocol.Resource {
+	spec := fmt.Sprintf(`{"node":%q,"pool":"lab","tag":"mamela-lab","vmidMin":7000,"vmidMax":7009,"vmid":%d,"named":true`, node, vmid)
+	if rest != "" {
+		spec += "," + rest
+	}
+	return protocol.Resource{ID: "ProxmoxExistingVM " + name, Kind: proxmox.KindExistingVM, Name: name, Spec: []byte(spec + `}`)}
 }
 
 // The program in the Pome is exactly a build of this source (build.sh), and its manifest file

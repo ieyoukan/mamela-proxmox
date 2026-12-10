@@ -35,6 +35,7 @@ type Provider struct {
 	vm   *vmKind
 	tmpl *templateKind
 	lxc  *lxcKind
+	evm  *existingVMKind
 }
 
 // Options tune a provider for tests: Poll is how long to wait between task status reads (default
@@ -49,11 +50,11 @@ func New() *Provider { return NewWith(Options{}) }
 // NewWith is the provider with options.
 func NewWith(o Options) *Provider {
 	r := &run{}
-	p := &Provider{run: r, vm: &vmKind{run: r}, tmpl: &templateKind{run: r}, lxc: &lxcKind{run: r}}
+	p := &Provider{run: r, vm: &vmKind{run: r}, tmpl: &templateKind{run: r}, lxc: &lxcKind{run: r}, evm: &existingVMKind{run: r}}
 	p.Provider = &kit.Provider{
 		Name: Name, Version: Version, API: API,
 		ObserveNeeds: append(atPool("VM.Audit", "Pool.Audit"), atStorage("imageStorage", "Datastore.Audit")...),
-		Kinds:        []kit.Kind{p.vm, p.tmpl, p.lxc},
+		Kinds:        []kit.Kind{p.vm, p.tmpl, p.lxc, p.evm},
 		GuardCalls:   GuardCalls,
 		GuardFunc: func(c *kit.Client, in protocol.GuardParams) (protocol.GuardResult, error) {
 			return guard(c, p.Manifest(), in)
@@ -75,6 +76,8 @@ type run struct {
 	// node by VMID. A named container is in no pool Mamela's token sees, and is listed by its
 	// marker only where a declaration names it.
 	named map[int64]string
+	// namedVMs are, likewise, the named existing VMs its declarations name: their node by VMID.
+	namedVMs map[int64]string
 	// During a diff: the VMIDs earlier creates chose, and the images (node/storage/image) an
 	// earlier create uploads.
 	taken     map[int64]bool
@@ -101,14 +104,18 @@ func (p *Provider) Observe(ctx context.Context, h *sdk.Host, in protocol.Observe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.run.obs = &reader{cfgs: map[int64]vmConfig{}, cts: map[int64]ctConfig{}}
-	p.run.named = map[int64]string{}
-	defer func() { p.run.obs, p.run.named = nil, nil }()
+	p.run.named, p.run.namedVMs = map[int64]string{}, map[int64]string{}
+	defer func() { p.run.obs, p.run.named, p.run.namedVMs = nil, nil, nil }()
 	for _, r := range in.Resources {
-		if r.Kind != KindLXC {
-			continue
-		}
-		if s, err := lxcSpec(r.Spec); err == nil && s.Named {
-			p.run.named[s.VMID] = s.Node
+		switch r.Kind {
+		case KindLXC:
+			if s, err := lxcSpec(r.Spec); err == nil && s.Named {
+				p.run.named[s.VMID] = s.Node
+			}
+		case KindExistingVM:
+			if s, err := existingVMSpec(r.Spec); err == nil && s.Named {
+				p.run.namedVMs[s.VMID] = s.Node
+			}
 		}
 	}
 	out, err := p.Provider.Observe(ctx, h, in)
@@ -127,6 +134,8 @@ func (p *Provider) Observe(ctx context.Context, h *sdk.Host, in protocol.Observe
 			k = p.tmpl
 		case KindLXC:
 			k = p.lxc
+		case KindExistingVM:
+			k = p.evm
 		}
 		if err := k.claim(o, declared[o.ID]); err != nil {
 			return out, fmt.Errorf("%s: %w", o.ID, err)

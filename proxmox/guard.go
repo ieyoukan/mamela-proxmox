@@ -60,7 +60,7 @@ type GuardSettings struct {
 type NamedGuest struct {
 	Node string `json:"node"`
 	VMID int64  `json:"vmid"`
-	Type string `json:"type"` // lxc; qemu is refused (a VM cannot be adopted by its VMID yet)
+	Type string `json:"type"` // lxc (a ProxmoxLXC) or qemu (a ProxmoxExistingVM)
 	// Access is what the operating token may do to it, a person's decision made in two steps:
 	// AccessObserve (VM.Audit: Mamela sees it, plans and previews, and changes nothing), then
 	// AccessChange (also what adopting and changing it need). The bootstrap script grants exactly
@@ -109,12 +109,9 @@ func ParseGuardSettings(b []byte) (GuardSettings, error) {
 		case s.inRange(n.VMID):
 			return s, fmt.Errorf("%s: it is in the VMID range %d..%d, which is inside the boundary by its pool: put the guest in pool %s "+
 				"instead of naming it (name only guests outside the range)", where, s.VMIDMin, s.VMIDMax, s.Pool)
-		case n.Type == "qemu":
-			return s, fmt.Errorf("%s: naming a VM (qemu) is not supported yet: a ProxmoxVM is adopted by its VMID only when it was imported "+
-				"from Terraform or made by Mamela's built-in provider, inside the pool and the range; remove the entry (only containers, "+
-				"type = \"lxc\", can be named)", where)
-		case n.Type != "lxc":
-			return s, fmt.Errorf("%s: type %q is not lxc (a container; qemu is not supported yet)", where, n.Type)
+		case n.Type != "lxc" && n.Type != "qemu":
+			return s, fmt.Errorf("%s: type %q is not lxc (a container, declared with Proxmox.named_lxc) or qemu (a VM, declared with "+
+				"Proxmox.named_vm)", where, n.Type)
 		case n.Access != AccessObserve && n.Access != AccessChange:
 			return s, fmt.Errorf("%s: access %q is not %q (VM.Audit only: Mamela sees it and changes nothing) or %q (also what adopting "+
 				"and changing it need); a person decides, and the bootstrap script grants it", where, n.Access, AccessObserve, AccessChange)
@@ -176,7 +173,7 @@ type Guest struct {
 	MemoryMiB int64  `json:"memoryMiB,omitempty"`
 	DiskGiB   int64  `json:"diskGiB,omitempty"`
 	Network   string `json:"network,omitempty"` // network recorded in the provider ownership marker
-	// DiskStorage is the storage of a container's root filesystem.
+	// DiskStorage is the storage of a container's root filesystem, or of a VM's disk scsi0.
 	DiskStorage string `json:"diskStorage,omitempty"`
 }
 
@@ -277,7 +274,7 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 			if err := get(c, getConfig, ids(g.Node, g.VMID), nil, &cfg); err != nil {
 				return nil, err
 			}
-			g.ConfigDigest, g.MemoryMiB, g.DiskGiB = cfg.Digest, cfg.Memory, cfg.DiskGiB
+			g.ConfigDigest, g.MemoryMiB, g.DiskGiB, g.DiskStorage = cfg.Digest, cfg.Memory, cfg.DiskGiB, diskStorage(cfg.SCSI0)
 			if m, ok := markerOf(Kind, cfg.Description); ok {
 				g.Network = m.Network
 			} else if m, ok := parseOldMarker(cfg.Description); ok {
@@ -701,7 +698,11 @@ func Outside(s GuardSettings, c protocol.Change, guests []Guest) []string {
 				out = append(out, fmt.Sprintf("seed %q is not on %s", v, s.ImageStorage))
 			}
 		case setConfig.Path:
-			if v, ok := param(r, "tags"); ok && v != s.Tag {
+			switch v, ok := param(r, "tags"); {
+			case !ok:
+			case c.Kind == KindExistingVM && !slices.Contains(splitTags(v), s.Tag):
+				out = append(out, fmt.Sprintf("tags %q do not keep %s", v, s.Tag))
+			case c.Kind != KindExistingVM && v != s.Tag:
 				out = append(out, fmt.Sprintf("tag %q is not %s", v, s.Tag))
 			}
 			if v, ok := param(r, "ide2"); ok && !strings.HasPrefix(v, s.ImageStorage+":") {
@@ -722,24 +723,29 @@ func Outside(s GuardSettings, c protocol.Change, guests []Guest) []string {
 			}
 		}
 	}
-	if c.Kind == KindLXC {
+	switch c.Kind {
+	case KindLXC:
 		out = append(out, outsideContainer(s, c, guests)...)
+	case KindExistingVM:
+		out = append(out, outsideExistingVM(s, c, guests)...)
 	}
 	return out
 }
 
-// outsideNamed lists how a change of a named guest leaves the boundary: it is not a container's
-// change (only containers can be named), it is one that never reaches a named guest (deleting it),
-// it is on another node than the guest is named on, or the guest's access is only "observe".
+// outsideNamed lists how a change of a named guest leaves the boundary: it is not a change of the
+// kind of the guest's type (a container's: ProxmoxLXC; a VM's: ProxmoxExistingVM), it is one that
+// never reaches a named guest (deleting it), it is on another node than the guest is named on, or
+// the guest's access is only "observe".
 func outsideNamed(n NamedGuest, c protocol.Change) []string {
 	var out []string
 	if slices.Contains(neverNamed, c.Op) {
 		out = append(out, fmt.Sprintf("guest %d is a named guest (%s on %s): Mamela never deletes a named guest (a production guest the operator "+
-			"named into the boundary); a person deletes it by hand (pct destroy %d on %s), after removing its declaration and its "+
-			"[[provider.proxmox.guard.named]] entry", n.VMID, n.Type, n.Node, n.VMID, n.Node))
+			"named into the boundary); a person deletes it by hand (%s destroy %d on %s), after removing its declaration and its "+
+			"[[provider.proxmox.guard.named]] entry", n.VMID, n.Type, n.Node, guestCommand(n.Type),
+			n.VMID, n.Node))
 	}
-	if c.Kind != KindLXC || n.Type != "lxc" {
-		out = append(out, fmt.Sprintf("VMID %d is a named guest (%s on %s): only a container's (ProxmoxLXC) changes may reach it", n.VMID, n.Type, n.Node))
+	if want := namedKind(n.Type); c.Kind != want {
+		out = append(out, fmt.Sprintf("VMID %d is a named guest (%s on %s): only a %s's changes may reach it", n.VMID, n.Type, n.Node, want))
 	}
 	if c.IDs["node"] != n.Node {
 		out = append(out, fmt.Sprintf("node %q is not %s, where guest %d is named", c.IDs["node"], n.Node, n.VMID))
@@ -793,21 +799,105 @@ func outsideContainer(s GuardSettings, c protocol.Change, guests []Guest) []stri
 	return out
 }
 
-// Baseline is every guest outside the boundary, as it was before an apply.
+// existingVMParams are the only parameters an existing VM's configuration changes may send: never a
+// drive (scsiN, ideN, virtioN, sataN, efidisk0, tpmstate0), never "delete" (which detaches one).
+var existingVMParams = []string{"cores", "memory", "onboot", "tags", "description", "digest"}
+
+// outsideExistingVM lists how an existing VM's change leaves the boundary: the guest it names is
+// not a VM in the pool on the node (or, named, out of the pool where it is named), it sends a
+// request other than its operations' (its configuration's few values, the growth of scsi0, its
+// power), it names a drive, it grows a disk that is not scsi0 or a scsi0 that is not on the disk
+// storage, or its description loses the change's marker line.
+func outsideExistingVM(s GuardSettings, c protocol.Change, guests []Guest) []string {
+	var out []string
+	i := slices.IndexFunc(guests, func(g Guest) bool { return strconv.FormatInt(g.VMID, 10) == c.IDs["vmid"] })
+	var g Guest
+	switch {
+	case i < 0:
+		out = append(out, fmt.Sprintf("no guest has VMID %q", c.IDs["vmid"]))
+	case guests[i].Type != "qemu":
+		g = guests[i]
+		out = append(out, fmt.Sprintf("guest %d (%s) is a container (%s), not a VM", g.VMID, g.Name, g.Type))
+	default:
+		g = guests[i]
+		_, named := s.named(g.VMID)
+		switch {
+		case named && g.Pool == s.Pool:
+			out = append(out, fmt.Sprintf("named VM %d (%s) is in pool %s, outside the VMIDs %d..%d: a named guest stays out of the pool",
+				g.VMID, g.Name, s.Pool, s.VMIDMin, s.VMIDMax))
+		case !named && g.Pool != s.Pool:
+			out = append(out, fmt.Sprintf("VM %d (%s) is in pool %q, not %s", g.VMID, g.Name, g.Pool, s.Pool))
+		}
+		if g.Node != c.IDs["node"] {
+			out = append(out, fmt.Sprintf("VM %d (%s) is on node %s, not %s", g.VMID, g.Name, g.Node, c.IDs["node"]))
+		}
+	}
+	for _, r := range c.Requests {
+		switch r.Path {
+		case setConfig.Path:
+			for _, k := range slices.Sorted(maps.Keys(r.Params)) {
+				if !slices.Contains(existingVMParams, k) {
+					out = append(out, fmt.Sprintf("it sets %s of VM %s: Mamela changes only %s of an existing VM (never a disk, never delete)",
+						k, c.IDs["vmid"], strings.Join(existingVMParams[:4], ", ")))
+				}
+			}
+			if d, ok := r.Params["description"]; ok {
+				if name, marked := parseExistingVMMarker(strings.Join(d, "\n")); len(d) != 1 || !marked || name != nameOf(c.Resource) {
+					out = append(out, fmt.Sprintf("the description it writes does not carry the marker line of %s", c.Resource))
+				}
+			}
+		case resizeDisk.Path:
+			if d := r.Params["disk"]; len(d) != 1 || d[0] != "scsi0" {
+				out = append(out, fmt.Sprintf("it grows disk %q of VM %s: Mamela grows only scsi0 of an existing VM", strings.Join(d, ","), c.IDs["vmid"]))
+			}
+			if g.Type == "qemu" && g.DiskStorage != s.DiskStorage {
+				out = append(out, fmt.Sprintf("the disk scsi0 of VM %d is on storage %q, not %s", g.VMID, g.DiskStorage, s.DiskStorage))
+			}
+		case startVM.Path, shutdownVM.Path, rebootVM.Path, stopVM.Path:
+		default:
+			out = append(out, fmt.Sprintf("%s %s is not a request of an existing VM's operations", r.Method, r.Path))
+		}
+	}
+	return out
+}
+
+// Baseline is every guest outside the boundary, as it was before an apply, and every named guest
+// where it is named, wherever its node (production guests inside the boundary one by one).
 type Baseline struct {
 	Schema string  `json:"schema"`
 	Guests []Guest `json:"guests"`
+	Named  []Named `json:"named,omitempty"`
 }
+
+// Named is a named guest as it was before an apply, and whether a change of the apply powers it
+// (starts, shuts down, restarts or stops it): only such a change may change its status or restart
+// it.
+type Named struct {
+	Guest   Guest `json:"guest"`
+	Powered bool  `json:"powered,omitzero"`
+}
+
+// powerPaths are the requests that start, shut down, restart or stop a guest.
+var powerPaths = []string{startVM.Path, shutdownVM.Path, rebootVM.Path, resetVM.Path, stopVM.Path,
+	startLXC.Path, shutdownLXC.Path, rebootLXC.Path, stopLXC.Path}
 
 // BaselineSchema names the baseline's format.
 const BaselineSchema = "mamela-proxmox-baseline/v1"
 
-// NewBaseline records the guests outside the boundary.
-func NewBaseline(s GuardSettings, f *Facts) Baseline {
+// NewBaseline records the guests outside the boundary, and the named guests where they are named
+// with whether the changes power them.
+func NewBaseline(s GuardSettings, f *Facts, changes []protocol.Change) Baseline {
 	b := Baseline{Schema: BaselineSchema, Guests: []Guest{}}
 	for _, g := range f.Guests {
-		if !s.IsLab(g) {
+		switch {
+		case !s.IsLab(g):
 			b.Guests = append(b.Guests, g)
+		case s.isNamed(g):
+			id := strconv.FormatInt(g.VMID, 10)
+			powered := slices.ContainsFunc(changes, func(c protocol.Change) bool {
+				return c.IDs["vmid"] == id && slices.ContainsFunc(c.Requests, func(r protocol.Approved) bool { return slices.Contains(powerPaths, r.Path) })
+			})
+			b.Named = append(b.Named, Named{Guest: g, Powered: powered})
 		}
 	}
 	return b
@@ -854,6 +944,44 @@ func Compare(s GuardSettings, before Baseline, f *Facts) []protocol.Finding {
 	if changed == 0 {
 		add("PVE-0400", protocol.SeverityOK, "all %d guests outside the boundary are unchanged", len(before.Guests))
 	}
+	return append(out, compareNamed(before.Named, now)...)
+}
+
+// compareNamed is the guard after an apply for the named guests, on whatever node they are: each is
+// still where it is named (Mamela never deletes, moves or replaces one), and none changed status or
+// restarted unless a change of the apply powered it (Mamela restarts one only when a person asks for
+// it by name). Their configurations may change: Mamela changed them, or proxmox-csi attached or
+// detached a volume of a VM.
+func compareNamed(before []Named, now map[int64]Guest) []protocol.Finding {
+	if len(before) == 0 {
+		return nil
+	}
+	var out []protocol.Finding
+	add := func(format string, args ...any) {
+		out = append(out, finding("PVE-0406", protocol.SeverityBlock, format, args...))
+	}
+	for _, n := range before {
+		b := n.Guest
+		a, ok := now[b.VMID]
+		switch {
+		case !ok:
+			add("named guest %d (%s, a %s on %s) has disappeared", b.VMID, b.Name, typeName(b.Type), b.Node)
+		case a.Type != b.Type || a.Node != b.Node:
+			add("named guest %d (%s) is not where it is named any more: a %s on %s, before a %s on %s", b.VMID, b.Name, typeName(a.Type), a.Node,
+				typeName(b.Type), b.Node)
+		case n.Powered:
+		case a.Status != b.Status:
+			add("named guest %d (%s) on %s changed status (%s -> %s), and no change of this apply starts or stops it: find out who did",
+				b.VMID, b.Name, b.Node, b.Status, a.Status)
+		case b.Status == "running" && a.Uptime < b.Uptime:
+			add("named guest %d (%s) on %s restarted (uptime %ds -> %ds), and no change of this apply restarts it: find out who did",
+				b.VMID, b.Name, b.Node, b.Uptime, a.Uptime)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, finding("PVE-0406", protocol.SeverityOK, "the %d named guest(s) are where they are named, and none was stopped or "+
+			"restarted but by a change of the apply", len(before)))
+	}
 	return out
 }
 
@@ -869,7 +997,7 @@ func guard(c *kit.Client, m protocol.Manifest, in protocol.GuardParams) (protoco
 	}
 	switch in.Stage {
 	case protocol.GuardBefore:
-		b, _ := json.Marshal(NewBaseline(s, f), json.Deterministic(true))
+		b, _ := json.Marshal(NewBaseline(s, f, in.Changes), json.Deterministic(true))
 		return protocol.GuardResult{Findings: Check(s, m, f, in.Changes), Baseline: b}, nil
 	case protocol.GuardAfter:
 		var b Baseline
@@ -945,14 +1073,30 @@ func Grants(m protocol.Manifest, s GuardSettings) []Grant {
 // neverNamed are the operations that never reach a named guest: Mamela never deletes one (a
 // production guest the operator named; a person deletes it by hand). Its grant leaves them out, so
 // that Proxmox refuses them too (VM.Allocate), and the guard blocks them (PVE-0304).
-var neverNamed = []protocol.Op{OpDeleteLXC}
+var neverNamed = []protocol.Op{OpDeleteLXC, OpDelete, OpDeleteTemplate}
+
+// guestCommand is Proxmox's command for a guest of a type: qm for a VM, pct for a container.
+func guestCommand(typ string) string {
+	if typ == "qemu" {
+		return "qm"
+	}
+	return "pct"
+}
+
+// namedKind is the kind whose changes may reach a named guest of a type: a container (lxc) is a
+// ProxmoxLXC, a VM (qemu) a ProxmoxExistingVM (never a ProxmoxVM, which Mamela makes and deletes).
+func namedKind(typ string) protocol.ResourceKind {
+	return map[string]protocol.ResourceKind{"lxc": KindLXC, "qemu": KindExistingVM}[typ]
+}
 
 // NamedPrivileges are what the operating token holds on a named guest's /vms/<vmid>, each with the
 // operations that need it: what a pool's grant gives its guests (the manifest's needs on the pool),
 // narrowed to the guest's kind and its access. With access "observe", observing's VM.Audit only;
 // with "change", also what every operation of its kind needs there (a container's: adopt-lxc,
-// configure-lxc, grow-lxc-rootfs, start-lxc, shutdown-lxc, reboot-lxc, stop-lxc), but those that
-// never reach a named guest (neverNamed: delete-lxc). Nothing of the pool itself (Pool.Audit), and
+// configure-lxc, grow-lxc-rootfs, start-lxc, shutdown-lxc, reboot-lxc, stop-lxc; a VM's, a
+// ProxmoxExistingVM's: adopt-vm, configure-vm, grow-vm-disk, start-vm, shutdown-vm, reboot-vm,
+// stop-vm), but those that never reach a named guest (neverNamed: delete-lxc; a ProxmoxExistingVM
+// has no delete). Nothing of the pool itself (Pool.Audit), and
 // no other path: the storage and the bridge are granted already.
 func NamedPrivileges(m protocol.Manifest, n NamedGuest) (privs []string, reasons map[string][]string) {
 	reasons = map[string][]string{}
@@ -971,7 +1115,7 @@ func NamedPrivileges(m protocol.Manifest, n NamedGuest) (privs []string, reasons
 	}
 	add("observe", m.Observe)
 	if n.Access == AccessChange {
-		kind := map[string]protocol.ResourceKind{"lxc": KindLXC}[n.Type]
+		kind := namedKind(n.Type)
 		for _, k := range m.Kinds {
 			if k.Kind != kind {
 				continue

@@ -87,6 +87,9 @@ func (k *vmKind) Find(c *kit.Client, id map[string]string) (*kit.Object, error) 
 	if err != nil || marked(cfg.Description) && !copiedTemplateMarker(vm.Name, cfg) || cfg.Template {
 		return nil, err
 	}
+	if _, ok := parseExistingVMMarker(cfg.Description); ok {
+		return nil, nil // a ProxmoxExistingVM's (adopted where it is): never adopted again as a ProxmoxVM
+	}
 	x := vmObject(vm, cfg, marker{}, originUnmarked)
 	st := x.State.(State)
 	st.Sockets, st.DiskStorage, st.Bridge = cfg.Sockets, diskStorage(cfg.SCSI0), bridgeOf(cfg.Net0)

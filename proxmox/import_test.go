@@ -309,7 +309,7 @@ target = "wasm"
 
 [dependencies]
 "github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
-"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.0"
+"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.1"
 
 [replace]
 "github.com/ieyoukan/mamela/pome/mamela" = { path = "` + filepath.Join(repo, "../mamela/pome/mamela") + `" }
@@ -462,6 +462,105 @@ fn containers(px: use Proxmox.Lxcs) -> Mamela.Node {
 	}
 }
 
+// A declaration of named VMs evaluates into their specs: named_vm, on its own node, with the site's
+// boundary, the VMID, named, and only the values given; and the generated Proxmox.Kinds writes the
+// same. Each gives back the VM as a node.
+func TestNamedVMDeclarationEvaluates(t *testing.T) {
+	if os.Getenv("MAMELA_TOOLCHAIN_DIR") == "" {
+		t.Skip("MAMELA_TOOLCHAIN_DIR: the toolchain of Mamela")
+	}
+	decl := filepath.Join(t.TempDir(), "decl")
+	writeDeclaration(t, decl, `import Mamela
+import Proxmox.{ExistingVm, Site, Stopped}
+import Proxmox.Kinds.{ProxmoxExistingVm}
+
+fn site() -> Site {
+  Site(
+    node: "pve1",
+    pool: "mamela",
+    disk_storage: "local-lvm",
+    image_storage: "local",
+    bridge: "vmbr0",
+    tag: "mamela",
+    vmid_min: 7000,
+    vmid_max: 7099,
+  )
+}
+
+fn main() {
+  Mamela.run(|nodes, providers| {
+    Proxmox.site(providers, site(), |px| {
+      k3s = vms(px)
+      with m = nodes.Machine(k3s) {
+        m.package("nginx")
+      }
+    })
+    Kinds.provider(providers, |kinds| {
+      kinds.proxmox_existing_vm(
+        ProxmoxExistingVm(
+          name: "typed",
+          node: "pve2",
+          pool: "mamela",
+          tag: "mamela",
+          vmid_min: 7000,
+          vmid_max: 7099,
+          vmid: 170,
+          named: Some(True),
+          cores: None,
+          memory_mib: None,
+          disk_gib: None,
+          onboot: None,
+          power: Some("running"),
+        ),
+      )
+    })
+  })
+}
+
+fn vms(px: use Proxmox.NamedVms) -> Mamela.Node {
+  k3s = px.named_vm("pve3", ExistingVm(cores: Some(4), memory_mib: Some(8192), disk_gib: Some(40), onboot: Some(True), ..Proxmox.existing_vm_of("k3s-a", 160)))
+  px.named_vm("pve3", ExistingVm(power: Some(Stopped), ..Proxmox.existing_vm_of("batch", 161)))
+  px.named_vm("pve2", Proxmox.existing_vm_of("bare", 162))
+  k3s
+}
+`)
+	graph := runMamela(t, "eval", "-json", decl)
+	var g struct {
+		Resources []struct {
+			Kind     string         `json:"kind"`
+			Name     string         `json:"name"`
+			Provider string         `json:"provider"`
+			Spec     jsontext.Value `json:"spec"`
+		} `json:"resources"`
+	}
+	start := strings.Index(graph, "{")
+	if start < 0 || json.Unmarshal([]byte(graph[start:]), &g) != nil {
+		t.Fatalf("not a graph:\n%s", graph)
+	}
+	site := func(node string) string {
+		return `"node":"` + node + `","pool":"mamela","tag":"mamela","vmidMin":7000,"vmidMax":7099,"named":true`
+	}
+	want := map[string]string{
+		"k3s-a": `{` + site("pve3") + `,"vmid":160,"cores":4,"memoryMib":8192,"diskGib":40,"onboot":true}`,
+		"batch": `{` + site("pve3") + `,"vmid":161,"power":"stopped"}`,
+		"bare":  `{` + site("pve2") + `,"vmid":162}`,
+		"typed": `{` + site("pve2") + `,"vmid":170,"power":"running"}`,
+	}
+	n := 0
+	for _, r := range g.Resources {
+		if r.Kind != "ProxmoxExistingVM" {
+			continue
+		}
+		n++
+		if r.Provider != "proxmox" || canonical(r.Spec) != canonical([]byte(want[r.Name])) {
+			t.Errorf("%s: %s %s, want %s", r.Name, r.Provider, r.Spec, want[r.Name])
+		}
+	}
+	if n != len(want) || !strings.Contains(graph, `"k3s-a/nginx"`) {
+		t.Errorf("the graph:\n%s", graph)
+	}
+}
+
 // What a declaration gives the Pome is all it can declare with, and the compiler refuses the rest:
 // a recipe given the site's VMs cannot declare a container (with site or site_on), the handler that
 // holds the site cannot be opened outside the Pome, no function can take the site's effects by name
@@ -512,6 +611,29 @@ fn only_containers(px: use Proxmox.Lxcs) {
   px.vm(Proxmox.Vm(name: "web", cpu: 1, memory_mib: 1024, disk_gib: 10, image: "ubuntu-24.04", network: Mamela.Dhcp))
 }
 `, "E4401"},
+		"a recipe of named containers declares a named VM": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    Proxmox.site(providers, site(), |px| { only_named_containers(px) })
+  })
+}
+
+fn only_named_containers(px: use Proxmox.NamedLxcs) {
+  px.named_vm("pve3", Proxmox.existing_vm_of("k3s-a", 160))
+}
+`, "E4401"},
+		"a named VM taken by name": {`
+fn main() {
+  Mamela.run(|_nodes, providers| {
+    Proxmox.site(providers, site(), |_px| { anywhere() })
+  })
+}
+
+fn anywhere() {
+  px <- Proxmox.NamedVms
+  px.named_vm("pve3", Proxmox.existing_vm_of("k3s-a", 160))
+}
+`, "E4301"},
 		"the site's handler opened outside the Pome": {`
 fn main() {
   Mamela.run(|_nodes, providers| {
