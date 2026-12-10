@@ -117,9 +117,16 @@ func LXCMarker(name string) string { return lxcMarkerPrefix + name + lxcMarkerSu
 // parseLXCMarker finds the container's marker line, wherever it is in the description: the name
 // on it. There is none when no line is one, when one is malformed, or when there are several.
 func parseLXCMarker(description string) (string, bool) {
+	return parseLineMarker(lxcMarkerPrefix, description)
+}
+
+// parseLineMarker finds the marker line that starts with prefix (a container's, an existing VM's),
+// wherever it is in the description: the name on it. There is none when no line is one, when one is
+// malformed, or when there are several.
+func parseLineMarker(prefix, description string) (string, bool) {
 	var names []string
 	for line := range strings.SplitSeq(description, "\n") {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), lxcMarkerPrefix)
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
 		if !ok {
 			continue
 		}
@@ -148,11 +155,15 @@ func anyMark(description string) bool {
 
 // withMarker is a description with the container's marker line appended: the description as it
 // is, byte for byte, then the marker on a line of its own.
-func withMarker(description, name string) string {
+func withMarker(description, name string) string { return withLine(description, LXCMarker(name)) }
+
+// withLine is a description with a marker line appended: the description as it is, byte for byte,
+// then the line on a line of its own.
+func withLine(description, line string) string {
 	if description != "" && !strings.HasSuffix(description, "\n") {
 		description += "\n"
 	}
-	return description + LXCMarker(name) + "\n"
+	return description + line + "\n"
 }
 
 // withTag is a container's tags with one more, unless it has it already; what it has is kept.
@@ -478,9 +489,11 @@ func (k *lxcKind) Missing(c *kit.Client, r protocol.Resource) (any, error) {
 	case !ok:
 		why = fmt.Sprintf("no container has VMID %d (among the guests Mamela's token sees: those of pool %s)", s.VMID, s.Pool)
 	case g.Type != "lxc" && s.Named:
-		why = fmt.Sprintf("VMID %d is a VM (qemu), not a container: a VM cannot be named and adopted by its VMID (yet); remove the declaration", s.VMID)
+		why = fmt.Sprintf("VMID %d is a VM (qemu), not a container: declare it with Proxmox.named_vm (a ProxmoxExistingVM, named in "+
+			"[[provider.proxmox.guard.named]] with type \"qemu\")", s.VMID)
 	case g.Type != "lxc":
-		why = fmt.Sprintf("VMID %d is a VM (qemu), not a container: declare it as a ProxmoxVM", s.VMID)
+		why = fmt.Sprintf("VMID %d is a VM (qemu), not a container: declare it as a ProxmoxVM (one Mamela made or imported) or a "+
+			"ProxmoxExistingVM (one to adopt by its VMID)", s.VMID)
 	case g.Node != s.Node && s.Named:
 		why = fmt.Sprintf("container %d is on node %s, and the declaration names it on %s (was it migrated?): declare and name it where it is, "+
 			"in the declaration and in [provider.proxmox.guard] (Mamela never moves a container)", s.VMID, g.Node, s.Node)

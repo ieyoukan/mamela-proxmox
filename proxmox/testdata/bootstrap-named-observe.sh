@@ -23,7 +23,7 @@ content="$(pvesh get /storage/local --output-format json | python3 -c 'import js
 case ",$content," in *,import,*) ;; *) pvesm set local --content "$content,import" ;; esac
 
 # 3. One role per path, with only the privileges that path needs (mamela provider script <pome-dir> proxmox permissions says why);
-#    for named guests, one role per step of their access.
+#    for named guests, one role per type (container, VM) and step of their access.
 ensure_role MamelaLabVM "Pool.Audit,VM.Allocate,VM.Audit,VM.Clone,VM.Config.CDROM,VM.Config.CPU,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt"
 ensure_role MamelaLabNet "SDN.Use"
 ensure_role MamelaLabImage "Datastore.AllocateTemplate,Datastore.Audit"

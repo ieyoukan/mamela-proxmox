@@ -9,6 +9,7 @@
 - 既存のワークロードが動いている Proxmox クラスタの中で、**既存のゲスト（VM / LXC）を一切壊さずに** Mamela で VM を作り、その上を管理する。
 - 人が手で作ったコンテナ（LXC）は、人が引き継いだもの（`adopt-lxc`、§10）だけを管理する。Mamela はコンテナを作らない。宣言から外しても消さない。消すのは、人が名前を打ち直したとき（`delete-lxc`、§10.2）だけで、名指ししたもの（§10.1）は消さない。
 - 境界の外（別のノード、pool の外）にある既存のコンテナは、運用者が 1 つずつ名指ししたものだけを、その場所のまま引き継ぐ（§10.1）。範囲や pool は広げない。
+- 既存の VM（人や Terraform が作った本番の VM）も、名指ししたものだけを、その場所のまま見て、引き継ぐ（§10.3）。作り直さず、移さず、再起動せず、消さない。ブートディスク scsi0 のほかのディスク（proxmox-csi のボリューム、cloud-init のドライブ）には触れない。
 - 境界は宣言と設定で決め、毎回の apply の前後に機械的に確かめる。
 - 実機テストは明示的に opt-in したときだけ動かす（`MAMELA_LAB=1`）。CI の標準ジョブでは動かさない。
 
@@ -70,7 +71,7 @@ less bootstrap.sh                                                 # 一行ずつ
   - イメージ用ストレージの content type に `import` を足す（既存の content type は残す）
   - パスごとのロール（`MamelaLabVM`、`MamelaLabDisk`、`MamelaLabImage`、`MamelaLabNet`）
   - 操作用のユーザーと権限分離した Token（ACL はロールの付くパスだけ）
-  - 名指ししたゲストの ACL（その `/vms/<vmid>` にだけ。設定の `access` の段のロール `MamelaLabNamedObserve` か `MamelaLabNamedChange`。§10.1）
+  - 名指ししたゲストの ACL（その `/vms/<vmid>` にだけ。設定の `access` の段のロール `MamelaLabNamedObserve` か `MamelaLabNamedChange`。VM なら `MamelaLabNamedVMObserve` か `MamelaLabNamedVMChange`。§10.1、§10.3）
   - 監査用の別ユーザーと Token（組み込みロール `PVEAuditor` を `/` に。guard だけが使う）
 - 消すのは、操作用ユーザーと Token の ACL のうち、もう要らないものだけ。もう一度実行しても同じ状態に収束する。
 
@@ -114,7 +115,7 @@ mamela guard <pome-dir>          # 前の検査だけ（読み取りのみ）。
 ~~~
 
 - **前:** クォーラム、ノード、操作用 Token の権限、メモリとストレージの余裕（名指ししたゲストの変更は、そのゲストのノードで）、イメージを置けるストレージ、境界（範囲内の他人のゲスト、pool 内の範囲外のゲスト、VM の数、名指ししたゲストが名指しした場所にあること）、各変更が境界の中にあること。境界の外のゲストを記録する（baseline）。
-- **後:** 境界の外のゲストが、消えず、止まらず、設定も変わらず、再起動もしていないこと。名指しした場所にある名指ししたゲストは境界の中なので、ここでは確かめない。同じノードの隣のゲストは確かめる。
+- **後:** 境界の外のゲストが、消えず、止まらず、設定も変わらず、再起動もしていないこと。同じノードの隣のゲストも確かめる。名指ししたゲストは境界の中なので、設定の変化は見ないが、ほかのノードにあっても、消えず、名指しした場所にあり、その apply の変更によらずに止まったり再起動したりしていないことを確かめる（PVE-0406）。
 - **block があれば:** 前なら何も送らない。後なら apply を失敗として報告する。人が確かめてから次に進む。
 - コードの一覧は [README](../README.md#guard適用の前後の安全確認) にある。
 
@@ -212,7 +213,7 @@ lab のクラスタには、境界の外に、人が大切にしているコン�
 - **余裕はそのノードで数える:** 名指ししたコンテナの変更が使うメモリとストレージは、そのコンテナのノードで確かめる（PVE-0201、PVE-0202。閾値は同じ）。そのノードが止まっていれば PVE-0003 で止める。
 - **隣のゲストは今までどおり:** 名指ししていないゲストは、同じノードにあっても `Foreign` で、読むだけである。apply の前後に、変わっていないことを guard が確かめる（PVE-0400〜0405）。
 - **消さない:** 名指ししたコンテナは、人が大切にしている本番のゲストである。Mamela は消さない。`delete-lxc` は拒み、guard も PVE-0304 で止める。段 2 でも、bootstrap は削除の権限（`VM.Allocate`）を付けない（Proxmox も拒む）。消すときは、人が手で消す（§10.2 の最後）。
-- **VM はまだ名指しできない:** VM を宣言の VMID で引き継ぐ仕組みがまだないためである（`type = "qemu"` は設定ごと拒む）。
+- **VM も名指しできる:** `type = "qemu"` で名指しする（§10.3）。
 
 ~~~bash
 # 段 1: 見るだけ（設定に access = "observe" で名指しする。宣言は named_lxc）
@@ -273,6 +274,51 @@ mamela plan <pome-dir>                                                     # 宣
 2. 宣言（`named_lxc`）と、設定の `[[provider.proxmox.guard.named]]` を外す。
 3. bootstrap を root で実行し直す（その `/vms/<vmid>` の ACL が外れる）。
 4. そのノードで `pct shutdown <vmid>`、`pct destroy <vmid>` を実行する。
+
+### 10.3 既存の VM を名指しで引き継ぐ
+
+lab のクラスタには、人や Terraform が作り、もう Terraform で管理していない本番の VM がある（k3s のノードなど。別のノードにあり、pool に入っておらず、VMID が範囲の外）。これを、種類 `ProxmoxExistingVM` として、§10.1 と同じ名指しと 2 段階の権限で、その場所のまま見て、引き継ぐ。値や手順は [README](../README.md#既存の-vm-を名指しで引き継ぐ) にある。
+
+- **名指しは 2 か所に書く:** 設定（`[[provider.proxmox.guard.named]]` に `type = "qemu"`。ノードは guard の `node` でなくてよい）と、宣言（`named_vm(node, vm)`。`Proxmox.NamedVms`）。
+- **段 1（`access = "observe"`）は `VM.Audit` だけ:** 見て、plan に引き継ぐ対象とプレビューを出すだけである。引き継ぎも変更も guard が止める（PVE-0304）。まずこの段で、plan に変更が出ないこと（書いた値が今と同じこと）を確かめる。
+- **段 2（`access = "change"`）:** ロール `MamelaLabNamedVMChange`（`VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`）を、その `/vms/<vmid>` にだけ付ける。`VM.Allocate` は付けない。`VM.Config.Disk` は scsi0 を大きくするためだけで、カタログと guard が scsi0 に限る。
+- **管理するのは書いた値だけ:** cores、memory、scsi0 の大きさ（大きくするだけ）、onboot、電源。書かない値は変えず、差分にもしない。cores と memory は設定に書くだけで、再起動しない（次の起動で効く）。再起動は、人の `reboot-vm`・`stop-vm` だけである。
+- **CSI のディスクに触れない:** proxmox-csi は、Kubernetes のボリュームを scsi1 以降に付け外しする（`vm-<id>-pvc-*`）。Mamela は、scsi0 のほかのディスク・cloud-init のドライブ（ide2）・ネットワークを観測する状態に入れず、送らない。カタログ（resize は `disk=scsi0` だけ、設定の変更は cores・memory・onboot・tags・description・digest だけ）と guard（PVE-0304）も止める。plan と apply の間にボリュームが付け外しされると、設定の digest が変わり、Proxmox が変更を拒む（何も変わらない）。次の plan が作り直す。
+- **引き継ぎは 1 つの要求:** `adopt-vm` は、説明の最後にマーカーの行を、タグに guard の `tag` を足すだけである（今ある説明とタグは残す）。観測したときの digest を付けて送る。再起動しない。
+- **消さない:** この種類には消す操作がない。宣言から外しても残る。消すときは、人が手で消す（バックアップ、宣言と名指しを外して bootstrap、そのノードで `qm destroy <vmid>`）。
+- **guard の後（PVE-0406）:** 名指しした VM が、消えず、移らず、その apply の変更によらずに止まったり再起動したりしていないことを、ほかのノードにあっても確かめる。設定の変化（ボリュームの付け外し）は見ない。
+
+~~~bash
+# 段 1: 見るだけ（設定に type = "qemu"、access = "observe" で名指しする。宣言は named_vm）
+mamela provider script <pome-dir> proxmox bootstrap > bootstrap.sh
+less bootstrap.sh                                                     # 手順 5b を確かめてから、ノードで root として実行
+mamela guard <pome-dir>                                               # PVE-0305: 名指ししたとおりの場所にあるか
+mamela plan <pome-dir>                                                # 引き継ぐ対象と、変わること（プレビュー）
+
+# 段 2: 引き継ぐと人が決めたら（access = "change" に書き換える）
+mamela provider script <pome-dir> proxmox bootstrap > bootstrap.sh
+less bootstrap.sh
+mamela guard <pome-dir>
+mamela act adopt-vm "ProxmoxExistingVM <name>" <pome-dir>                   # 送るもの（PUT config の description・tags・digest だけ）を確かめる
+mamela act --confirm <name> adopt-vm "ProxmoxExistingVM <name>" <pome-dir>  # 引き継ぐ
+mamela plan <pome-dir>
+~~~
+
+bootstrap が名指しした VM に実行するのは、次の行だけである（VMID 160 の例）。
+
+~~~bash
+# 段 1（access = "observe"）
+ensure_role MamelaLabNamedVMObserve "VM.Audit"
+pveum acl modify /vms/160 --users mamela@pve --roles MamelaLabNamedVMObserve
+pveum acl modify /vms/160 --tokens 'mamela@pve!lab' --roles MamelaLabNamedVMObserve
+
+# 段 2（access = "change"）。段 1 の MamelaLabNamedVMObserve は手順 6 が外す
+ensure_role MamelaLabNamedVMChange "VM.Audit,VM.Config.CPU,VM.Config.Disk,VM.Config.Memory,VM.Config.Options,VM.PowerMgmt"
+pveum acl modify /vms/160 --users mamela@pve --roles MamelaLabNamedVMChange
+pveum acl modify /vms/160 --tokens 'mamela@pve!lab' --roles MamelaLabNamedVMChange
+~~~
+
+実際の VMID とノードは、公開しない設定と宣言にだけ書く。
 
 ## 11. 後片付け
 

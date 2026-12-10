@@ -1,6 +1,6 @@
 # mamela-proxmox
 
-[Mamela](https://github.com/ieyoukan/mamela) のプロバイダーです。Proxmox VE の VM を作り、その上で Mamela のエージェント（mamelet）を動かします。人が手で作ったコンテナ（LXC）も、引き継いで管理できます（「[コンテナ（LXC）](#コンテナlxc)」）。境界の外（別のノード、pool の外）にある既存のコンテナは、運用者が 1 つずつ名指ししたものだけを、その場所のまま引き継げます（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
+[Mamela](https://github.com/ieyoukan/mamela) のプロバイダーです。Proxmox VE の VM を作り、その上で Mamela のエージェント（mamelet）を動かします。人が手で作ったコンテナ（LXC）も、引き継いで管理できます（「[コンテナ（LXC）](#コンテナlxc)」）。境界の外（別のノード、pool の外）にある既存のコンテナと VM は、運用者が 1 つずつ名指ししたものだけを、その場所のまま引き継げます（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」「[既存の VM を名指しで引き継ぐ](#既存の-vm-を名指しで引き継ぐ)」）。
 
 - **隔離して動く:** プロバイダーは WASM で動きます。Proxmox には、Mamela の host を通してしかつなげません。
 - **host が持つもの:**
@@ -57,10 +57,10 @@ plan には入らず、人が名前を打ち直したときだけ行う操作で
 | 操作 | 内容 |
 |---|---|
 | `delete-vm` | 止めてから、VM とディスクを消す（データを失う） |
-| `reboot-vm` | ゲストに再起動を頼む（ACPI） |
+| `reboot-vm` | ゲストに再起動を頼む（ACPI）。引き継いだ既存の VM にも |
 | `reset-vm` | すぐに再起動する（リセットボタンと同じ。応答しないゲスト向け） |
-| `stop-vm` | すぐに止める（電源を抜くのと同じ。`shutdown-vm` に応えないゲスト向け）。動かす宣言の VM は、次の plan がまた起動する |
-| `adopt-vm` | Mamela の旧組み込みプロバイダーが作った VM か、Terraform から取り込んだ VM を引き継ぐ（このプロバイダーのマーカーとタグを書く。下の「Terraform からの乗り換え」） |
+| `stop-vm` | すぐに止める（電源を抜くのと同じ。`shutdown-vm` に応えないゲスト向け）。動かす宣言の VM は、次の plan がまた起動する。引き継いだ既存の VM にも |
+| `adopt-vm` | Mamela の旧組み込みプロバイダーが作った VM か、Terraform から取り込んだ VM を引き継ぐ（このプロバイダーのマーカーとタグを書く。下の「Terraform からの乗り換え」）。既存の VM（`ProxmoxExistingVM`）では、説明の最後にマーカーの行を、タグに guard の `tag` を足すだけ（今ある説明とタグは残す。再起動しない。下の「[既存の VM を名指しで引き継ぐ](#既存の-vm-を名指しで引き継ぐ)」） |
 | `delete-template` | テンプレートとそのディスクを消す（linked clone の VM が残っていれば拒む） |
 | `adopt-lxc` | 人が作ったコンテナを引き継ぐ（説明の最後にこのプロバイダーのマーカーの行を、タグに guard の `tag` を足す。今ある説明とタグは残す） |
 | `reboot-lxc` | コンテナに再起動を頼む |
@@ -79,9 +79,10 @@ Proxmox のクラスタには、Mamela と関係のないゲストが動いて�
 | `PVE-0101`・`0102` | 前 | 操作用の Token の権限が、このプロバイダーに要る権限とちょうど同じこと（多すぎも少なすぎも止める） |
 | `PVE-0201`〜`0203` | 前 | 変更の後に残るメモリとストレージの余裕（コンテナのメモリの増加と起動、`disk_storage` にあるルートファイルシステムの拡大も数える。名指ししたゲストの変更は、そのゲストのノードで数える）、イメージを置けるストレージ |
 | `PVE-0301`〜`0303` | 前 | pool と VMID の範囲に他人のゲストがないこと、名指ししたゲストが pool に入っていないこと、ゲストの数（境界の中のコンテナと名指ししたゲストも `max_vms` に数える） |
-| `PVE-0304` | 前 | 各変更が、運用者の決めた境界（ノード、範囲、pool、ストレージ、ブリッジ、タグ、名指ししたゲスト）の中にあること。コンテナの変更は、変えるゲストが pool の中のコンテナ（または名指しした場所にある、名指ししたコンテナ）で、ルートファイルシステムが `disk_storage` にあり、タグを残すこと。名指ししたゲストの変更は、`access = "change"` のときだけ（削除はいつも止める）。宣言が何を書いても、ここで止まる |
+| `PVE-0304` | 前 | 各変更が、運用者の決めた境界（ノード、範囲、pool、ストレージ、ブリッジ、タグ、名指ししたゲスト）の中にあること。コンテナの変更は、変えるゲストが pool の中のコンテナ（または名指しした場所にある、名指ししたコンテナ）で、ルートファイルシステムが `disk_storage` にあり、タグを残すこと。既存の VM の変更は、変えるゲストが VM で、cores・memory・onboot・タグ・説明（マーカーの行があること）・digest のほかは設定せず、大きくするディスクが `disk_storage` にある scsi0 だけであること（ほかのディスクの付け外し・`delete` は止める）。名指ししたゲストの変更は、`access = "change"` のときだけ（削除はいつも止める）。宣言が何を書いても、ここで止まる |
 | `PVE-0305` | 前 | 名指ししたゲストが、名指ししたとおりの場所にあること（同じ VMID、種類、ノード）。違えば境界の外として扱い、`access = "change"` なら apply を止める（`observe` なら警告） |
 | `PVE-0400`〜`0405` | 後 | 境界の外のゲストが、消えず、止まらず、設定も変わらず、再起動もしていないこと |
+| `PVE-0406` | 後 | 名指ししたゲスト（ほかのノードのものも）が、消えず、名指ししたとおりの場所（ノード、種類）にあり、その apply の変更（起動・停止・再起動）によらずに止まったり再起動したりしていないこと。設定の変化（proxmox-csi のボリュームの付け外しなど）は見ない |
 
 `block` が 1 つでもあれば、Mamela はそのプロバイダーの変更を送りません。
 
@@ -210,7 +211,7 @@ mamela act --confirm <name> delete-lxc "ProxmoxLXC <name>" <pome-dir>      # 消
   - **段 1（`access = "observe"`）:** `VM.Audit` だけ。Mamela はコンテナを見て、plan で引き継ぐ対象と変わること（プレビュー）を示します。何も変えません。引き継ぎも guard が止めます（PVE-0304）。
   - **段 2（`access = "change"`）:** さらに、引き継ぎと変更に要る権限（`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`）。どれも、コンテナの操作（`adopt-lxc`、`configure-lxc`、`grow-lxc-rootfs`、`start-lxc`、`shutdown-lxc`、`reboot-lxc`、`stop-lxc`）がそのゲストに要るものです（マニフェストから導く）。
 - **消さない:** 名指ししたコンテナは、Mamela は消しません。`delete-lxc` は拒み、guard も止めます（PVE-0304）。段 2 でも、Token に削除の権限（`VM.Allocate`）は付けません。消すときは、人が手で消します（上の「[引き継いだコンテナを消す](#引き継いだコンテナを消すdelete-lxc)」）。
-- **まだしないこと:** VM（qemu）は名指しできません。VM を宣言の VMID で引き継ぐ仕組みがまだないためです（`type = "qemu"` の設定は、理由を示して拒みます）。
+- **VM も名指しできる:** `type = "qemu"` で名指しします（下の「[既存の VM を名指しで引き継ぐ](#既存の-vm-を名指しで引き継ぐ)」）。
 
 設定（`mamela.providers.toml`。値は例です）:
 
@@ -226,7 +227,7 @@ vmid_max = 7099
 [[provider.proxmox.guard.named]]
 node = "pve2"          # いまゲストがあるノード
 vmid = 150             # VMID（範囲の外であること）
-type = "lxc"           # コンテナ。qemu はまだ使えない
+type = "lxc"           # コンテナ。VM なら "qemu"
 access = "observe"     # 段 1: observe（見るだけ）。引き継ぐと決めたら change にして bootstrap をもう一度
 ```
 
@@ -284,14 +285,89 @@ guard と plan が拒むもの（何も送りません）:
 | 設定で名指ししていないコンテナを、宣言で `named_lxc` にした | 引き継ぎも変更も PVE-0304 が止める（Token からも見えない） | 設定で名指しし、bootstrap を実行し直す |
 | `access = "observe"` のまま引き継ぐ・変える | PVE-0304 が止める | 人が決めたら `access = "change"` にし、bootstrap を実行し直す |
 | 名指ししたコンテナが別のノードに移った（migrate） | 境界の外になる。plan は `create-lxc`（しない）として、どこにあるかを示す。`change` なら PVE-0305 がすべての apply を止める | 設定と宣言の `node` を今のノードにする |
-| 名指しした VMID が別の種類（VM）や別のゲストになった、なくなった | 境界の外になる。`change` なら PVE-0305 がすべての apply を止める | 名指しを外し、bootstrap を実行し直す（ACL が外れる） |
+| 名指しした VMID が別の種類（VM）や別のゲストになった、なくなった（`type = "lxc"` なのに VM だった） | 境界の外になる。`change` なら PVE-0305 がすべての apply を止める | 名指しを外し、bootstrap を実行し直す（ACL が外れる） |
 | 名指ししたコンテナが Mamela の pool に入れられた | pool の権限が届いてしまうので、PVE-0302 が止める。引き継ぎもしない（`move-lxc`） | pool から外す |
 | 名指しした VMID が VMID の範囲の中 | 設定を拒む | pool に入れて `lxc` で宣言する |
-| `type = "qemu"` | 設定を拒む（まだ対応していない） | 名指しを外す |
 | 名指ししたコンテナのノードのメモリ・ストレージに余裕がない | そのノードで PVE-0201・0202 が止める | 余裕を作るか、宣言を小さくする |
 | 名指ししたコンテナを `delete-lxc` で消す | 拒む。guard も PVE-0304 で止め、Token に `VM.Allocate` もない | 人が手で消す（バックアップ、宣言と名指しを外して bootstrap、`pct destroy <vmid>`） |
 
 `mamela provider script <pome-dir> proxmox permissions` は、名指ししたゲストの権限と、それが要る操作も示します。
+
+## 既存の VM を名指しで引き継ぐ
+
+本番のクラスタには、人が作った VM や、Terraform で作ったがもう Terraform で管理していない VM があります（別のノードにある、pool に入っていない、VMID が範囲の外）。これを、作り直さず、移さず、再起動もせずに、その場所のまま Mamela で見て、引き継げます。種類は `ProxmoxExistingVM` です（Mamela が作る `ProxmoxVM` とは別。イメージもネットワークも宣言しません）。名指しのしかた、権限の 2 段階、`/vms/<vmid>` にだけ付く ACL は、コンテナと同じです（上の「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
+
+- **名指し:** guard の設定に `type = "qemu"` で書きます。ノードは、guard の `node` でなくても、クラスタのどのノードでもかまいません。名指ししない VM は、今までどおり読むだけです（`Foreign`）。pool と VMID の範囲の中の VM は、名指しせずに宣言できます。
+- **管理する値は書いたものだけ:** `cores`（ソケットあたり）、`memory_mib`、`disk_gib`（ブートディスク scsi0。大きくするだけ）、`onboot`、`power`。どれも任意です。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
+- **再起動しない:** `cores` と `memory_mib` は設定に書くだけで、動いている VM は再起動しません。Proxmox が次の起動で効かせます（plan の理由にもそう出ます）。再起動は、人の明示操作（`reboot-vm`、`stop-vm`）だけです。
+- **作らない・作り直さない・移さない・消さない:** VM がなくなっても作り直しません（`create-existing-vm`）。別のノード・pool への移動はしません（`move-vm`）。宣言から外しても消しません。この種類には、VM を消す操作がありません（Mamela の ADR 0013 の「消す操作のない種類」）。名指しした VM の Token にも `VM.Allocate` は付けません。
+- **引き継ぎ（`adopt-vm`）:** 送る要求は 1 つだけです。説明の最後にマーカーの行（`Managed by Mamela (proxmox provider): VM <name>. Do not edit this line.`）を、タグに guard の `tag` を足します。今ある説明とタグは残します。観測したときの設定の digest を付けて送るので、その後に VM が変わっていれば（ディスクの付け外しを含む）、Proxmox が拒み、何も変わりません。もう一度観測して準備し直します。再起動はしません。
+
+### CSI のディスクについての保証
+
+k3s の VM には、proxmox-csi が Kubernetes の PersistentVolume を、いつでもディスクとして付け外しします（scsi1 以降の `vm-<id>-pvc-*`）。cloud-init のドライブ（ide2）もあります。Mamela は、これに触れず、数えません。
+
+- **触れるディスクは scsi0 だけ:** 大きくするのは scsi0 だけで、`disk_storage` にあるときだけです。カタログが resize の `disk` を `scsi0` に限り、guard も scsi0 以外の resize を止めます（PVE-0304）。scsi0 のない VM に `disk_gib` を書くと、plan に `change-vm-disks`（しない）と出ます。
+- **ほかのディスクを付けず、外さず、変えない:** 設定の変更で送る値は cores・memory・onboot・タグ・説明・digest だけです。カタログがこの組み合わせしか許さず、guard もドライブ（scsi・ide・virtio・sata など）と `delete` を止めます。
+- **差分にしない:** 観測する状態に、scsi0 のほかのディスク・ネットワーク・cloud-init を入れません。ボリュームが付いても外れても、差分も drift も出ません。
+- **observe と apply の間に付け外しがあったら:** 設定の digest が変わるので、Proxmox がその変更を拒みます（何も変わりません）。次の plan が、新しい digest でもう一度作ります。
+- **guard の後の検査:** 名指しした VM の設定の変化は見ません（ボリュームの付け外しで変わるため）。消えたこと、移ったこと、apply の変更によらない停止・再起動は止めます（PVE-0406）。
+
+### 権限
+
+名指しした VM の `/vms/<vmid>` にだけ、ロールを付けます（コンテナとは別のロール）。
+
+| 段 | ロール | 権限 |
+|---|---|---|
+| `access = "observe"` | `MamelaLabNamedVMObserve` | `VM.Audit` だけ。見て、plan で引き継ぐ対象と変わること（プレビュー）を示す。何も変えない（引き継ぎも PVE-0304 が止める） |
+| `access = "change"` | `MamelaLabNamedVMChange` | `VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`。`VM.Config.Disk` は scsi0 を大きくするためだけ（Proxmox はこれでほかのディスクも変えられるので、カタログと guard が scsi0 に限る）。`VM.Allocate`（削除）は付けない |
+
+ディスクを大きくするには、`disk_storage` の `Datastore.AllocateSpace` も要ります（境界の中の VM と同じ、もう付いている権限）。
+
+設定（値は例です）:
+
+```toml
+[[provider.proxmox.guard.named]]
+node = "pve3"          # いま VM があるノード（guard の node でなくてよい）
+vmid = 160             # VMID（範囲の外であること）
+type = "qemu"          # VM
+access = "observe"     # 段 1: 見るだけ。引き継ぐと決めたら change にして bootstrap をもう一度
+```
+
+宣言（`Proxmox.site` が開く `named_vm(node, vm)`。`Proxmox.NamedVms`）。`use Proxmox.Vms`・`Proxmox.Lxcs`・`Proxmox.NamedLxcs` だけを受け取ったレシピは、名指しした VM を宣言できません（コンパイルで止まる）。
+
+```emela
+import Proxmox.{ExistingVm}
+
+## 名指しした VM だけを宣言するレシピ
+fn k3s(px: use Proxmox.NamedVms) -> Mamela.Node {
+  px.named_vm("pve3", ExistingVm(memory_mib: Some(8192), ..Proxmox.existing_vm_of("k3s-a", 160)))
+}
+```
+
+型付きの宣言（`Proxmox.Kinds` の `proxmox_existing_vm`）では、`node` をそのノードに、`named: Some(True)` にします（`power` はそこでは文字列 `"running"`・`"stopped"`）。
+
+手順は、コンテナと同じです（段 1 で bootstrap・guard・plan、段 2 で bootstrap・guard のあと）:
+
+```sh
+mamela act adopt-vm "ProxmoxExistingVM k3s-a" <pome-dir>                 # 送るものを確かめる
+mamela act --confirm k3s-a adopt-vm "ProxmoxExistingVM k3s-a" <pome-dir> # 引き継ぐ（説明とタグに書き足すだけ）
+mamela plan <pome-dir>
+```
+
+guard と plan が拒むもの（何も送りません）:
+
+| 場合 | どうなるか | 直し方 |
+|---|---|---|
+| 名指ししていない VM を、範囲の外で宣言した | 宣言を拒む（観測の前） | 設定で名指しし、bootstrap を実行し直す |
+| 設定で名指ししていない VM を `named_vm` にした | Token から見えない。引き継ぎも変更も PVE-0304 が止める | 設定で名指しし、bootstrap を実行し直す |
+| `access = "observe"` のまま引き継ぐ・変える | PVE-0304 が止める | 人が決めたら `access = "change"` にし、bootstrap を実行し直す |
+| 名指しした VM が別のノードに移った（migrate）、コンテナだった、なくなった | 境界の外になる。plan は `create-existing-vm`（しない）として、どこにあるかを示す。`change` なら PVE-0305 がすべての apply を止める | 設定と宣言の `node` を今のノードにする、または名指しを外す |
+| Mamela が作った VM（`ProxmoxVM` のマーカー）、テンプレート | 引き継がない | `ProxmoxVM` として宣言する |
+| 準備のあとで設定が変わった（ディスクの付け外しなど） | Proxmox が digest で拒む。何も変わらない | もう一度観測して準備し直す |
+| scsi0 のほかのディスク、`delete`、ネットワーク・cloud-init の変更 | Mamela は送らない。カタログと PVE-0304 も止める | 人が手で |
+| ディスクを小さくする | `shrink-vm-disk`（しない） | 宣言を今の大きさ以上にする |
+| 名指しした VM を消す | 操作がない。`delete-vm` も PVE-0304 が止め、Token に `VM.Allocate` もない | 人が手で（バックアップ、宣言と名指しを外して bootstrap、`qm destroy <vmid>`） |
 
 ## Terraform からの乗り換え（Mamela の ADR 0009）
 
@@ -342,10 +418,10 @@ mamela import terraform --state /tmp/state.json --providers mamela.providers.tom
 
 ## 使い方
 
-宣言の Pome に足します。0.3.0 は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
+宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で、既存の VM の `named_vm` を足しました）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
 
 ```bash
-emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.0
+emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.1
 ```
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。
@@ -392,12 +468,13 @@ with p = providers.Provider("proxmox") {
 | `Proxmox.Vms` | `vm(vm)`、`vm_stopped(vm)` | site の node・pool・VMID・ストレージ・ブリッジの VM（`ProxmoxVM`）と、そのイメージのテンプレート（`ProxmoxTemplate`） | 操作用の Token の、pool とストレージの権限（「[できること](#できること)」「[テンプレート](#テンプレート)」）。起動などの変更は、policy の `autoProviderEffects` が許さなければ承認を待つ。動いている VM の `cpu`・`memory_mib` を変えると再起動する。この宣言が作った VM を宣言から外すと、削除（`delete-vm`）が plan に出て、Control Plane のホストでだけ承認できる |
 | `Proxmox.Lxcs` | `lxc(ct)` | site の pool・VMID の中の、人が作ったコンテナ（`ProxmoxLXC`） | VM にもう付いている pool の権限。引き継ぎは明示操作 `adopt-lxc`（「[コンテナ（LXC）](#コンテナlxc)」） |
 | `Proxmox.NamedLxcs` | `named_lxc(node, ct)` | site の外の、運用者が設定で名指ししたコンテナ（`ProxmoxLXC`、`named`）。本番のゲスト | その `/vms/<vmid>` にだけ、設定の `access` の段の権限（guard の `NamedPrivileges`。`mamela eval` は pool と表示するが、マニフェストに名指しのゲストの対象がまだないため）。Mamela は消さない（「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」） |
+| `Proxmox.NamedVms` | `named_vm(node, vm)` | 運用者が設定で名指しした既存の VM（`ProxmoxExistingVM`、`named`）。本番の VM | `named_lxc` と同じく、その `/vms/<vmid>` にだけ。Mamela は作らず、再起動せず、消さず、scsi0 のほかのディスクに触れない（「[既存の VM を名指しで引き継ぐ](#既存の-vm-を名指しで引き継ぐ)」） |
 
 - **型が言うこと:** `use Proxmox.Vms` だけを受け取ったレシピは、コンテナを宣言できません。effect を名前だけで（引数で受け取らずに）使うことも、`Proxmox.site` の外へ持ち出すこともできません。どれもコンパイルで止まります（`TestSiteCapabilitiesRefuse`）。
 - **site は宣言の中の約束です:** 中の VM とコンテナは、その site の node・pool・VMID に宣言されます。本当に境界を守るのは guard です（PVE-0304）。宣言の Site は、guard の設定と同じ値にします。capability は何の権限も与えません。何を自動で、何を承認で、何を拒むかは、今までどおり Control Plane の policy・承認・guard が決めます。
 - **止めておく VM** は `vm_stopped(vm)` で宣言します。作るときに起動せず、動いていれば止めます。
 
-すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、root の `providers` で `Kinds.provider(providers, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます（自分の provider を開く）。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
+すべての種類の型付きの宣言（生成物）は `Proxmox.Kinds` にもあります。`import Proxmox.Kinds` をし、root の `providers` で `Kinds.provider(providers, |kinds| { kinds.proxmox_vm(ProxmoxVm(...)) })` のように開きます（自分の provider を開く）。site には縛られず、書いたとおりの場所に宣言します。effect も種類ごとで、上の境界を分けません（`Kinds.ProxmoxLxcs` は、pool の中のコンテナも、名指ししたコンテナも `named: Some(True)` で宣言できます。`Kinds.ProxmoxExistingVms` も同じ）。レシピには `Proxmox.site` の effect を渡します。参照は、宣言が返す handle で書きます（`ProxmoxVm` の `template` は、`proxmox_template` が返す `ProxmoxTemplateRef`）。種類ごとの effect（`Kinds.ProxmoxVms`、`Kinds.ProxmoxTemplates`、`Kinds.ProxmoxLxcs`、`Kinds.ProxmoxExistingVms`）のコメントに、各操作と、それが要る権限があります。`mamela import terraform` が書く宣言は、これを使います。
 
 `mamela.providers.toml` に、API の場所と Token を書きます。カタログは、この Pome が同梱するもの（`pome/catalogs/proxmox.json`）を名前で選びます。Mamela は、プログラムのすべての要求をこのカタログで分類します（Mamela の ADR 0008）。中身は `mamela provider catalog pome` で読めます。
 
@@ -434,11 +511,11 @@ max_vms = 6
 min_host_mem_available_mib = 4096
 max_storage_used_percent = 85
 
-# 境界の外の既存のコンテナを、1 つずつ名指しで境界に足す（任意。「境界の外のコンテナを名指しで引き継ぐ」）
+# 境界の外の既存のコンテナと VM を、1 つずつ名指しで境界に足す（任意。「境界の外のコンテナを名指しで引き継ぐ」「既存の VM を名指しで引き継ぐ」）
 # [[provider.proxmox.guard.named]]
 # node = "pve2"
 # vmid = 150
-# type = "lxc"
+# type = "lxc"           # コンテナ。VM なら "qemu"
 # access = "observe"     # observe（VM.Audit だけ）か change（引き継ぎと変更の権限も）
 ```
 
@@ -478,7 +555,7 @@ go test ./...    # 適合試験（偽の Proxmox で）、guard、取り込み�
 ```
 
 - **作り:** Mamela の provider kit（`provider/kit`）の上で動きます。
-  - 種類ごとの知識（一覧、差分、効いているか、明示操作、取り込み）は `proxmox/vm.go`、`proxmox/template.go`、`proxmox/lxc.go` にあります。
+  - 種類ごとの知識（一覧、差分、効いているか、明示操作、取り込み）は `proxmox/vm.go`、`proxmox/template.go`、`proxmox/lxc.go`、`proxmox/existing.go`（既存の VM）にあります。
   - `proxmox/provider.go` が kit につなぎます。kit がまだしないこと（宣言による所有の判断、ノードの観測、他人の物の宣言を拒まずに残すこと、1 回の差分の中での VMID の選び方）も、ここにあります。
 - **生成物:** 次のものは手で直しません。
   - `pome/src/kinds.emel`: `go tool mamela provider pome --out src/kinds.emel pome` が、マニフェストから生成します。`pome/src/lib.emel` は手で書いています。
@@ -492,6 +569,7 @@ go test ./...    # 適合試験（偽の Proxmox で）、guard、取り込み�
   - 人が作ったコンテナを、宣言した VMID で引き継ぎ（引き継ぐ前はプレビューだけ）、宣言のとおりに変えること。中断と再試行、境界の外・別の宣言のもの・VM の VMID・digest の変化・縮小・移動を拒むこと（`fakepve/lxc.go`）
   - 引き継いだコンテナを消すこと（動いていれば止めてから。止まらなければ消さない）。中断と再試行（なくなっていれば済み）、名指ししたもの・マーカーのないもの・別の名前のもの・境界の外・VM の VMID・保護・ロック・digest の変化を拒むこと、guard の前後（`proxmox/delete_lxc_test.go`）
   - 名指ししたコンテナ（別のノード、pool の外）を、その場所のまま引き継いで変えること。名指ししていないもの・`observe` の段・移されたもの・種類の違うものを拒み、guard の後の検査が隣のゲストの変化を見つけること。bootstrap の出力（`proxmox/testdata`、`go test ./proxmox -run TestNamedScripts -update` で書き直す）
+  - 名指しした既存の VM（別のノード、pool の外、proxmox-csi のボリュームと cloud-init のドライブ付き）を、その場所のまま引き継ぎ、再起動せずに変えること。名指ししていないもの・`observe` の段・古い digest の引き継ぎ・observe と apply の間のディスクの付け外し・scsi0 のほかのディスク・削除を拒み、宣言から外しても消さないこと、guard の後の PVE-0406（`proxmox/named_vm_test.go`）
 - **観測の互換性:** 稼働中の Control Plane の記録は、観測した IDs で VM を保証します。`TestObservedIDsKeepTheirShape` が、IDs の形（宣言した VM は node・vmid・storage、それ以外は node・vmid）を固定します。コンテナの IDs（node・vmid。引き継ぐ前も後も同じ）は `TestLXCObservedIDsKeepTheirShape` が固定します。
 - **公開の方法:** このリポジトリのタグ（`pome/vX.Y.Z`）を push します。Pome の公開は取り消せません。プログラムを変えたら `version` を上げ、`./build.sh` で作り直してからタグを付けます。
 

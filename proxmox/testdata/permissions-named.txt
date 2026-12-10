@@ -6,12 +6,12 @@ The operating token mamela@pve!lab gets exactly these privileges (from the provi
   VM.Audit                   observe, create-vm, create-template
   VM.Clone                   create-vm
   VM.Config.CDROM            create-vm, finish-clone
-  VM.Config.CPU              create-vm, finish-clone, resize-vm, configure-lxc
+  VM.Config.CPU              create-vm, finish-clone, resize-vm, configure-lxc, configure-vm
   VM.Config.Disk             create-vm, grow-vm-disk, create-template, grow-lxc-rootfs
   VM.Config.HWType           create-vm, create-template
-  VM.Config.Memory           create-vm, finish-clone, resize-vm, configure-lxc
+  VM.Config.Memory           create-vm, finish-clone, resize-vm, configure-lxc, configure-vm
   VM.Config.Network          create-vm, create-template
-  VM.Config.Options          create-vm, tag-vm, adopt-vm, create-template, finish-template, configure-lxc, adopt-lxc
+  VM.Config.Options          create-vm, tag-vm, adopt-vm, create-template, finish-template, configure-lxc, adopt-lxc, configure-vm
   VM.PowerMgmt               start-vm, resize-vm, shutdown-vm, delete-vm, reboot-vm, reset-vm, stop-vm, start-lxc, shutdown-lxc, reboot-lxc, stop-lxc, delete-lxc
 
 /sdn/zones/localnetwork/vmbr0 (role MamelaLabNet)
@@ -38,4 +38,7 @@ anything else, or lacks any of these. The audit token mamela-audit@pve!audit get
 A named guest's privileges are on its /vms/<vmid> only: with access "observe", VM.Audit (Mamela sees it and changes nothing);
 with "change", also what adopting and changing it need. A person decides when to give "change": set it in the guest's
 [[provider.proxmox.guard.named]] entry, then run the bootstrap script again. A named guest is never deleted by Mamela
-(delete-lxc refuses it, and its grant has no VM.Allocate): a person deletes it by hand.
+(delete-lxc refuses a container, a VM has no delete, and its grant has no VM.Allocate): a person deletes it by hand.
+A named VM's grant holds VM.Config.Disk for growing its disk scsi0 only: the catalog lets Mamela resize scsi0 and
+nothing else, and the guard blocks any other disk (Proxmox would allow more with it). Mamela never attaches, detaches
+or resizes another of its disks (proxmox-csi's volumes, the cloud-init drive).

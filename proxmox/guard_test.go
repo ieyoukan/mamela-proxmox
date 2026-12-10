@@ -109,7 +109,7 @@ func TestOutsideOtherBridgeAndTag(t *testing.T) {
 }
 
 func TestCompare(t *testing.T) {
-	before := NewBaseline(settings, healthy())
+	before := NewBaseline(settings, healthy(), nil)
 	if len(before.Guests) != 2 {
 		t.Fatalf("baseline holds the guests outside the boundary only: %+v", before.Guests)
 	}

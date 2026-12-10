@@ -52,6 +52,10 @@ type VM struct {
 	Protection bool
 	Lock       string
 	Stubborn   bool
+	// Drives are a VM's other drives, as its configuration shows them (scsi1: a volume proxmox-csi
+	// attached, ide2: its cloud-init drive): no request the fake takes changes them, and a request
+	// that names a drive (or "delete") is refused.
+	Drives map[string]string
 }
 
 func (v VM) digest() string {
@@ -76,6 +80,9 @@ type Server struct {
 	MemAvailable, DiskTotal, DiskUsed int64
 	NodeMemAvailable                  map[string]int64
 	ImportStorages                    []string
+	// Sent are the requests that change something it received, in order ("PUT /nodes/pve1/qemu/7000/config
+	// cores,digest": the method, the path and the names of the form's parameters).
+	Sent []string
 }
 
 // nodes are the cluster's nodes: Node and every node a guest is on, sorted.
@@ -154,9 +161,26 @@ func upid(node, kind string, vmid int64) string {
 	return fmt.Sprintf("UPID:%s:0000AAAA:0000BBBB:00000000:%s:%d:fake@pve!t:", node, kind, vmid)
 }
 
+// SentTo are the requests that change something it received for one guest (its path's VMID).
+func (s *Server) SentTo(vmid int64) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, x := range s.Sent {
+		if strings.Contains(x, fmt.Sprintf("/%d/", vmid)) || strings.Contains(x, fmt.Sprintf("/%d ", vmid)) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.Method != "GET" {
+		r.ParseForm() // the form of a PUT or POST (an upload's multipart body is left for its handler)
+		s.Sent = append(s.Sent, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+strings.Join(slices.Sorted(maps.Keys(r.PostForm)), ",")))
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /cluster/resources", func(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]any{}
@@ -240,6 +264,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if v.Sockets != 0 {
 				cfg["sockets"] = v.Sockets
+			}
+			if v.Onboot {
+				cfg["onboot"] = 1
+			}
+			for k, d := range v.Drives {
+				cfg[k] = d
 			}
 			switch {
 			case v.Net0 != "":
@@ -388,6 +418,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		v := vm(w, r)
 		if v == nil || !changed(w, r, v) {
 			return
+		}
+		for k := range r.PostForm {
+			switch k {
+			case "digest", "cores", "memory", "tags", "description", "ide2", "onboot":
+			default:
+				reply(w, 400, "the fake takes no parameter "+k+" (a drive, or delete)")
+				return
+			}
+		}
+		if _, ok := v.Drives["ide2"]; ok && r.PostForm.Get("ide2") != "" {
+			reply(w, 500, "ide2 is taken (its cloud-init drive)")
+			return
+		}
+		if o := r.PostForm.Get("onboot"); o != "" {
+			v.Onboot = o == "1"
 		}
 		if c := r.PostForm.Get("cores"); c != "" {
 			v.Cores, _ = strconv.ParseInt(c, 10, 64)

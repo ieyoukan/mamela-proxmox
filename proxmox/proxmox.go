@@ -45,7 +45,7 @@ import (
 // Name and Version are the provider's, as its manifest and Pome name them.
 const (
 	Name    = "proxmox"
-	Version = "0.2.3"
+	Version = "0.3.1"
 	// API is the API it talks to (its catalog: pome/catalogs/proxmox.json, "pome:proxmox").
 	API = "proxmox"
 )
@@ -302,6 +302,9 @@ type vmConfig struct {
 	Template    bool   // a template
 	SCSI0, IDE2 string // the disk (a linked clone's names its template's base disk) and the seed
 	Net0        string
+	// Onboot is whether it starts when its node boots; HasMemory whether its memory is set (512 MiB,
+	// Proxmox's default, when not).
+	Onboot, HasMemory bool
 }
 
 // configFields reads a guest's configuration (Proxmox's {"key": value}): its values as text, and
@@ -355,6 +358,7 @@ func (c *vmConfig) UnmarshalJSON(b []byte) error {
 	c.DiskGiB = diskBytes(text("scsi0")) >> 30
 	c.SCSI0, c.IDE2, c.Net0 = text("scsi0"), text("ide2"), text("net0")
 	c.Template = text("template") == "1"
+	c.Onboot, c.HasMemory = text("onboot") == "1", raw.has("memory")
 
 	c.Tags = splitTags(text("tags"))
 	return nil

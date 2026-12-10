@@ -30,7 +30,9 @@
 ##   `vm_stopped`).
 ## - `Lxcs`: existing containers in the site's pool and VMIDs, to adopt (`lxc`).
 ## - `NamedLxcs`: existing containers outside the site's pool and VMIDs, each named by the operator
-##   in the guard's settings (`named_lxc`): production guests, the most sensitive of the three.
+##   in the guard's settings (`named_lxc`): production guests, the most sensitive with `NamedVms`.
+## - `NamedVms`: existing VMs, each named by the operator in the guard's settings (`named_vm`):
+##   production VMs (made by hand or by a tool that no longer manages them), adopted where they are.
 ##
 ## Each declares on the site it was opened with and on no other, so a recipe given `use Proxmox.Vms`
 ## makes VMs only on that site. That is a promise of the declaration, not a safety check: what keeps
@@ -49,7 +51,7 @@
 ## adopt it (`adopt-lxc`). Mamela never creates a container, and never deletes one for a removed
 ## declaration: only a person's explicit `delete-lxc` does, never for a named one. One outside the
 ## site's pool and VMIDs (on another node, say) is declared with `named_lxc` once the operator names
-## it in the guard's settings.
+## it in the guard's settings. An existing VM is declared the same way with `named_vm`.
 ##
 ## The typed declarations of every kind, generated from the provider's manifest, are in
 ## `Proxmox.Kinds` (src/kinds.emel): they declare anywhere, bound to no site, and `mamela import
@@ -57,13 +59,14 @@
 ## them with its root `providers` too: `Kinds.provider(providers, |kinds| ...)`. They draw none of
 ## the lines above:
 ## `Kinds.ProxmoxLxcs` declares a container in the pool and a named one alike (`named: Some(True)`),
-## and `Kinds.ProxmoxVms` a VM on any node and pool. Give recipes the effects of `site` (`Vms`,
-## `Lxcs`, `NamedLxcs`) instead, so that their types say which.
+## `Kinds.ProxmoxExistingVms` an existing VM in the pool and a named one alike, and
+## `Kinds.ProxmoxVms` a VM on any node and pool. Give recipes the effects of `site` (`Vms`, `Lxcs`,
+## `NamedLxcs`, `NamedVms`) instead, so that their types say which.
 
 import Mamela
 import Mamela.{Network, Dhcp, Static}
 import Kinds
-import Kinds.{ProxmoxLxc, ProxmoxTemplate, ProxmoxVm}
+import Kinds.{ProxmoxExistingVm, ProxmoxLxc, ProxmoxTemplate, ProxmoxVm}
 
 ## The provider, as its manifest names it.
 pub const PROVIDER = "proxmox"
@@ -72,6 +75,7 @@ pub const PROVIDER = "proxmox"
 pub const KIND = "ProxmoxVM"
 pub const TEMPLATE_KIND = "ProxmoxTemplate"
 pub const LXC_KIND = "ProxmoxLXC"
+pub const EXISTING_VM_KIND = "ProxmoxExistingVM"
 
 ## Where VMs go on the cluster: the Proxmox node, the pool the token may change, the storages for
 ## disks and for images and seeds, the bridge, the tag Mamela puts on them, and the VMIDs it may
@@ -130,6 +134,38 @@ pub fn lxc_of(name: String, vmid: Int) -> Lxc {
     memory_mib: None,
     swap_mib: None,
     rootfs_gib: None,
+    onboot: None,
+    power: None,
+  )
+}
+
+## A VM that exists already, made by a person or by a tool that no longer manages it (Terraform,
+## say): Mamela adopts it by its `vmid` where it is (see `named_vm`) and then manages only the
+## values that are given (`Some`); one that is `None` is never changed, nor shown as a difference.
+## `cores` (per socket) and `memory_mib` (in MiB) are written to its configuration without
+## restarting it: Proxmox applies them when it next starts. `disk_gib` is its boot disk scsi0 in
+## GiB, only ever grown; no other disk is ever touched or compared (proxmox-csi's volumes, its
+## cloud-init drive). `onboot` is whether it starts when the node boots, `power` whether it is kept
+## running or stopped. `existing_vm_of` makes one that manages nothing, to change with
+## `ExistingVm(cores: Some(4), ..Proxmox.existing_vm_of("k3s-a", 160))`.
+pub type ExistingVm(
+  name: String,
+  vmid: Int,
+  cores: Option[Int],
+  memory_mib: Option[Int],
+  disk_gib: Option[Int],
+  onboot: Option[Bool],
+  power: Option[Power],
+)
+
+## The existing VM `name` with VMID `vmid`, none of whose values Mamela manages.
+pub fn existing_vm_of(name: String, vmid: Int) -> ExistingVm {
+  ExistingVm(
+    name:,
+    vmid:,
+    cores: None,
+    memory_mib: None,
+    disk_gib: None,
     onboot: None,
     power: None,
   )
@@ -212,9 +248,37 @@ pub effect NamedLxcs {
   fn named_lxc(node: String, ct: Lxc) -> Mamela.Node
 }
 
+## Existing VMs, each named by the operator in the guard's settings (`ProxmoxExistingVM`, named):
+## what a recipe given `use Proxmox.NamedVms` declares. They are production VMs that the operator
+## adds to the boundary one by one, as named containers are. Mamela's token holds its permissions for
+## a named VM on that VM's `/vms/<vmid>` only, never on the pool; `mamela eval` still lists the pool,
+## because the provider's manifest has no target for a named guest yet. Mamela never creates,
+## recreates, migrates or deletes a named VM, and never restarts one unless a person asks (`reboot-vm`,
+## `stop-vm`). Get this effect from `Proxmox.site`: `Proxmox.Kinds.ProxmoxExistingVms` declares named
+## VMs too (`named: Some(True)`), and its type does not say so.
+pub effect NamedVms {
+  ## Declares the existing VM `vm` on `node` (any node of the cluster), that the operator names in
+  ## the guard's settings too (mamela.providers.toml, `[[provider.proxmox.guard.named]]` with its
+  ## `node`, `vmid` and `type = "qemu"`), and gives it back as a node, to declare packages and
+  ## services on once mamelet runs in it (Mamela does not install mamelet in a VM it adopts). Mamela's
+  ## token sees it only once the bootstrap script grants `VM.Audit` on its `/vms/<vmid>`: then the
+  ## plan shows it as one to adopt, with what would change, and changes nothing. A person adopts it
+  ## (`mamela act --confirm <name> adopt-vm "ProxmoxExistingVM <name>" <pome-dir>`) once its
+  ## `access = "change"`: that appends Mamela's marker line to its description and the site's tag to
+  ## its tags, with the configuration's digest Mamela observed (Proxmox refuses it if the VM changed
+  ## meanwhile, a disk attached, say), and changes nothing else; it never restarts it. Then Mamela
+  ## makes its given values so, each change with an approval unless the policy's
+  ## `autoProviderEffects` allows it: its boot disk scsi0 grown in place (never shrunk), cores,
+  ## memory and `onboot` written without a restart, and it is started or shut down as declared. It
+  ## never attaches, detaches, resizes or compares another disk (proxmox-csi's volumes come and go),
+  ## nor changes its network or cloud-init. Removed from the declaration, it stays as it is: no
+  ## operation deletes it; restarting and stopping it are explicit operations (`reboot-vm`, `stop-vm`).
+  fn named_vm(node: String, vm: ExistingVm) -> Mamela.Node
+}
+
 ## The site's VMs and containers, declared with the provider. Not public: only `site` and `site_on`
 ## open it, as a named item.
-handler OnSite(p: use Mamela.Provided, site: Site): Vms + Lxcs + NamedLxcs {
+handler OnSite(p: use Mamela.Provided, site: Site): Vms + Lxcs + NamedLxcs + NamedVms {
   init(p: use Mamela.Provided, site: Site) {
     Self(p:, site:)
   }
@@ -234,17 +298,21 @@ handler OnSite(p: use Mamela.Provided, site: Site): Vms + Lxcs + NamedLxcs {
   fn named_lxc(node, ct) {
     declare_lxc(self.p, self.site, node, ct, Some(True))
   }
+
+  fn named_vm(node, vm) {
+    declare_existing_vm(self.p, self.site, node, vm)
+  }
 }
 
 ## Opens the VMs and containers of `site` for `body`, with the root capability `providers` of
 ## `Mamela.run`: this Pome opens its own provider ("proxmox") with it, and declares nothing else. Give
-## a recipe only the effects it declares with: `Vms`, `Lxcs` or `NamedLxcs`. A Pome given a root
+## a recipe only the effects it declares with: `Vms`, `Lxcs`, `NamedLxcs` or `NamedVms`. A Pome given a root
 ## capability is one the operator trusts (ADR 0018 of Mamela: `[trusted_pomes]` pins it by its hash
 ## in Pome.lock); without that trust, `main` opens the provider itself and uses `site_on`.
 pub fn site[A](
   providers: use Mamela.AnyProvider,
   site: Site,
-  body: fn(use Vms + Lxcs + NamedLxcs) -> A,
+  body: fn(use Vms + Lxcs + NamedLxcs + NamedVms) -> A,
 ) -> A {
   with p = providers.Provider(PROVIDER) {
     with px = OnSite(p, site) {
@@ -259,7 +327,7 @@ pub fn site[A](
 pub fn site_on[A](
   p: use Mamela.Provided,
   site: Site,
-  body: fn(use Vms + Lxcs + NamedLxcs) -> A,
+  body: fn(use Vms + Lxcs + NamedLxcs + NamedVms) -> A,
 ) -> A {
   with px = OnSite(p, site) {
     body(px)
@@ -347,4 +415,30 @@ fn declare_lxc(
     ),
   )
   Kinds.proxmox_lxc_node(declared)
+}
+
+fn declare_existing_vm(p: use Mamela.Provided, site: Site, node: String, vm: ExistingVm) -> Mamela.Node {
+  declared = Kinds.declare_proxmox_existing_vm(
+    p,
+    ProxmoxExistingVm(
+      name: vm.name,
+      node:,
+      pool: site.pool,
+      tag: site.tag,
+      vmid_min: site.vmid_min,
+      vmid_max: site.vmid_max,
+      vmid: vm.vmid,
+      named: Some(True),
+      cores: vm.cores,
+      memory_mib: vm.memory_mib,
+      disk_gib: vm.disk_gib,
+      onboot: vm.onboot,
+      power: vm.power match {
+        Some(Running) -> Some("running")
+        Some(Stopped) -> Some("stopped")
+        None          -> None
+      },
+    ),
+  )
+  Kinds.proxmox_existing_vm_node(declared)
 }

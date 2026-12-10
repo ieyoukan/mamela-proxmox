@@ -100,6 +100,7 @@ var ConfigParams = map[string][]Privilege{
 	"tags":        {at(AtPool, "tag the VM (once it is in the pool)", "VM.Config.Options")},
 	"cores":       {at(AtPool, "change the vCPUs", "VM.Config.CPU")},
 	"memory":      {at(AtPool, "change the memory", "VM.Config.Memory")},
+	"onboot":      {at(AtPool, "start at boot (an existing VM)", "VM.Config.Options")},
 	"ide2":        {at(AtPool, "attach a clone's seed", "VM.Config.CDROM"), at(AtImageStorage, "the seed ISO (check_volume_access)", "Datastore.Audit", "Datastore.AllocateSpace")},
 }
 

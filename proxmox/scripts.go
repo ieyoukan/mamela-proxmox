@@ -71,11 +71,14 @@ func user(token string) string { u, _, _ := strings.Cut(token, "!"); return u }
 
 func tokenName(token string) string { _, n, _ := strings.Cut(token, "!"); return n }
 
-// The roles of named guests' grants, one per step of their access: the same privileges for every
-// named guest of a step, and only ever granted on each one's /vms/<vmid>.
+// The roles of named guests' grants, one per type and step of their access: the same privileges for
+// every named guest of a type and step, and only ever granted on each one's /vms/<vmid>. A
+// container's (lxc) and a VM's (qemu) are apart, as their kinds' operations are.
 const (
-	RoleNamedObserve = "MamelaLabNamedObserve"
-	RoleNamedChange  = "MamelaLabNamedChange"
+	RoleNamedObserve   = "MamelaLabNamedObserve"
+	RoleNamedChange    = "MamelaLabNamedChange"
+	RoleNamedVMObserve = "MamelaLabNamedVMObserve"
+	RoleNamedVMChange  = "MamelaLabNamedVMChange"
 )
 
 // role is the role of a grant's path: one per path, so a privilege never reaches a path that does
@@ -83,7 +86,12 @@ const (
 // earlier lab bootstrap, so that running this one on a lab set up by it converges.
 func role(g GuardSettings, path string) string {
 	if n, ok := namedAt(g, path); ok {
-		if n.Access == AccessChange {
+		switch {
+		case n.Type == "qemu" && n.Access == AccessChange:
+			return RoleNamedVMChange
+		case n.Type == "qemu":
+			return RoleNamedVMObserve
+		case n.Access == AccessChange:
 			return RoleNamedChange
 		}
 		return RoleNamedObserve
@@ -137,7 +145,10 @@ func Permissions(m protocol.Manifest, c ScriptConfig) string {
 		fmt.Fprintf(&b, "A named guest's privileges are on its /vms/<vmid> only: with access %q, %s (Mamela sees it and changes nothing);\n"+
 			"with %q, also what adopting and changing it need. A person decides when to give %q: set it in the guest's\n"+
 			"[[provider.proxmox.guard.named]] entry, then run the bootstrap script again. A named guest is never deleted by Mamela\n"+
-			"(delete-lxc refuses it, and its grant has no VM.Allocate): a person deletes it by hand.\n", AccessObserve, strings.Join(namedObserve(m), ", "),
+			"(delete-lxc refuses a container, a VM has no delete, and its grant has no VM.Allocate): a person deletes it by hand.\n"+
+			"A named VM's grant holds VM.Config.Disk for growing its disk scsi0 only: the catalog lets Mamela resize scsi0 and\n"+
+			"nothing else, and the guard blocks any other disk (Proxmox would allow more with it). Mamela never attaches, detaches\n"+
+			"or resizes another of its disks (proxmox-csi's volumes, the cloud-init drive).\n", AccessObserve, strings.Join(namedObserve(m), ", "),
 			AccessChange, AccessChange)
 	}
 	return b.String()
@@ -184,7 +195,7 @@ func Bootstrap(m protocol.Manifest, c ScriptConfig) string {
 	w("case \",$content,\" in *,import,*) ;; *) pvesm set %s --content \"$content,import\" ;; esac", g.ImageStorage)
 	w("")
 	w("# 3. One role per path, with only the privileges that path needs (mamela provider script <pome-dir> proxmox permissions says why);")
-	w("#    for named guests, one role per step of their access.")
+	w("#    for named guests, one role per type (container, VM) and step of their access.")
 	var roles []string
 	for _, gr := range grants {
 		if r := role(g, gr.Path); !slices.Contains(roles, r) {
