@@ -761,3 +761,27 @@ func TestExistingVMChanges(t *testing.T) {
 		}
 	}
 }
+
+// Low memory on a named VM's node does not stop a change that takes none (adopting it: its
+// description and tags): it is a warning. A change that takes memory there is still blocked.
+func TestNamedVMLowMemoryAdopt(t *testing.T) {
+	s := namedVMSettings(AccessChange)
+	m := New().Manifest()
+	f := namedVMFacts(s)
+	f.NamedNodes["pve3"] = Room{Online: true, MemAvailable: 1 << 30, DiskTotal: 1000 << 30}
+	fs := Check(s, m, f, []protocol.Change{adoptVM("pve3", "160")})
+	if slices.Contains(codes(fs, protocol.SeverityBlock), "PVE-0201") || !slices.Contains(codes(fs, protocol.SeverityWarn), "PVE-0201") {
+		t.Fatalf("adopting on a node low on memory: want a PVE-0201 warning, not a block: %+v", fs)
+	}
+}
+
+// The same on the settings' node: a change that takes no memory is not blocked by low memory.
+func TestLowMemoryNoMemoryChange(t *testing.T) {
+	s := namedVMSettings(AccessChange)
+	m := New().Manifest()
+	f := namedVMFacts(s)
+	f.MemAvailable = 1 << 30
+	if fs := Check(s, m, f, nil); slices.Contains(codes(fs, protocol.SeverityBlock), "PVE-0201") {
+		t.Fatalf("no change at all, low memory: blocked: %+v", fs)
+	}
+}
