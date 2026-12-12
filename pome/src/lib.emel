@@ -228,8 +228,8 @@ pub effect Lxcs {
 ## production guests that the operator adds to the boundary one by one, so a recipe that only makes
 ## VMs or adopts containers of the site is not given this. Mamela's token holds its permissions for a
 ## named container on that container's `/vms/<vmid>` only (the guard's `NamedPrivileges`), never on
-## the pool; `mamela eval` still lists the pool for `ProxmoxLXC`, because the provider's manifest has
-## no target for a named guest yet. Mamela never deletes a named container. Get this effect from
+## the pool, and `mamela check` lists them there (the manifest says where a named guest's are,
+## Mamela's ADR 0021). Mamela never deletes a named container. Get this effect from
 ## `Proxmox.site`: `Proxmox.Kinds.ProxmoxLxcs` declares named containers too (`named: Some(True)`),
 ## and its type does not say so.
 pub effect NamedLxcs {
@@ -251,8 +251,8 @@ pub effect NamedLxcs {
 ## Existing VMs, each named by the operator in the guard's settings (`ProxmoxExistingVM`, named):
 ## what a recipe given `use Proxmox.NamedVms` declares. They are production VMs that the operator
 ## adds to the boundary one by one, as named containers are. Mamela's token holds its permissions for
-## a named VM on that VM's `/vms/<vmid>` only, never on the pool; `mamela eval` still lists the pool,
-## because the provider's manifest has no target for a named guest yet. Mamela never creates,
+## a named VM on that VM's `/vms/<vmid>` only, never on the pool, and `mamela check` lists them there
+## (the manifest says where a named guest's are, Mamela's ADR 0021). Mamela never creates,
 ## recreates, migrates or deletes a named VM, and never restarts one unless a person asks (`reboot-vm`,
 ## `stop-vm`). Get this effect from `Proxmox.site`: `Proxmox.Kinds.ProxmoxExistingVms` declares named
 ## VMs too (`named: Some(True)`), and its type does not say so.

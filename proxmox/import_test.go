@@ -309,7 +309,7 @@ target = "wasm"
 
 [dependencies]
 "github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
-"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.2"
+"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.3"
 
 [replace]
 "github.com/ieyoukan/mamela/pome/mamela" = { path = "` + filepath.Join(repo, "../mamela/pome/mamela") + `" }
