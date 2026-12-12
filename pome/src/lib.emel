@@ -40,7 +40,8 @@
 ## Mamela sends it (PVE-0304), whatever a declaration says.
 ##
 ## A machine is a node: each operation that declares one gives it back, to open `nodes.Machine` on
-## (packages, services and files), or to give the K3s Pome (`K3s.machine(nodes, node, ...)`).
+## (packages, services and files), or to give the K3s Pome with `nodes.Nodes` (K3s 0.3.0:
+## `with k3s = nodes.Nodes([node], ["NodeK3s"]) { K3s.machine(k3s, node, ...) }`).
 ##
 ## A VM is a linked clone of a template of its image: `vm` declares the template too (the same way
 ## for every VM of the image on the node, which Mamela takes as one resource). Mamela makes the
