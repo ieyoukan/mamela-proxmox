@@ -215,6 +215,49 @@ func atBridge(caps ...string) []protocol.Need {
 
 func needs(parts ...[]protocol.Need) []protocol.Need { return slices.Concat(parts...) }
 
+// What a guest's declaration leads to, as data in the manifest (ADR 0021 of Mamela): Mamela lists,
+// for each declared guest, only the operations and privileges its spec can lead to, and where they
+// are checked; the host refuses a diff that returns another operation. What Mamela cannot tell
+// (an older Mamela, a spec it cannot read) is listed as before, at the pool.
+
+// AtNamed is where a named guest's privileges are checked: on the guest itself, not its pool (the
+// guard's settings grant a named guest's role at /vms/<vmid> only, docs/lab.md).
+const AtNamed = "/vms/{vmid}"
+
+// namedGuest: the spec declares a named guest (outside the pool and the VMIDs).
+var namedGuest = []protocol.SpecTest{{Field: "named", OneOf: []string{"true"}}}
+
+// atGuest is privileges on the guest: at its pool, or at /vms/<vmid> for a named one.
+func atGuest(caps ...string) []protocol.Need {
+	out := atPool(caps...)
+	for i := range out {
+		out[i].Target.Cases = []protocol.TargetCase{{When: namedGuest, Ref: AtNamed}}
+	}
+	return out
+}
+
+// onlyIf says that the needs are used only for a guest whose spec passes one of the tests.
+func onlyIf(ns []protocol.Need, tests ...protocol.SpecTest) []protocol.Need {
+	for i := range ns {
+		ns[i].When = tests
+	}
+	return ns
+}
+
+// reachedIf says that the operation is reached only for a guest whose spec passes one of the tests.
+func reachedIf(o protocol.Operation, tests ...protocol.SpecTest) protocol.Operation {
+	o.When = tests
+	return o
+}
+
+// declares: the spec has the field (not omitted, not null): a value the declaration manages.
+func declares(field string) protocol.SpecTest { return protocol.SpecTest{Field: field} }
+
+// says: the spec's field is one of values (an omitted field is "null").
+func says(field string, values ...string) protocol.SpecTest {
+	return protocol.SpecTest{Field: field, OneOf: values}
+}
+
 // waiter waits for the tasks Proxmox answers a long request with.
 type waiter Options
 

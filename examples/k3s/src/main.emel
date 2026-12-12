@@ -6,10 +6,11 @@
 #
 # The sha256 is the release's, for linux/amd64 (sha256sum-amd64.txt of the release).
 #
-# `main` gives the root capabilities to the Pomes the operator trusts (ADR 0018 of Mamela): the
-# Proxmox Pome opens its own provider with `providers` and declares the VMs on the site
-# (`Proxmox.site`), and the K3s Pome opens its own kinds on each VM with `nodes` (`K3s.machine`). The
-# server gives back its cluster, which the agents join. `main` opens each VM as a machine
+# `main` gives the root capability of providers to the Proxmox Pome, which the operator trusts (ADR
+# 0018 of Mamela): it opens its own provider and declares the VMs on the site (`Proxmox.site`). The
+# K3s Pome (0.3.0) gets no root: `main` writes the VMs and the kind it may declare there
+# (`nodes.Nodes`, ADR 0022 of Mamela), so it needs no trust, and `K3s.machine` opens k3s on each of
+# them. The server gives back its cluster, which the agents join. `main` opens each VM as a machine
 # (`nodes.Machine`) for the recipe that starts k3s, which may declare services and nothing else
 # (ADR 0017).
 
@@ -48,9 +49,11 @@ fn main() {
       server = px.vm(vm("k3s-server", 2048, "192.0.2.40/24"))
       agent1 = px.vm(vm("k3s-agent-1", 1536, "192.0.2.41/24"))
       agent2 = px.vm(vm("k3s-agent-2", 1536, "192.0.2.42/24"))
-      cluster = K3s.machine(nodes, server, |k3s| k3s.server(K3S_VERSION, K3S_SHA256))
-      K3s.machine(nodes, agent1, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
-      K3s.machine(nodes, agent2, |k3s| k3s.agent(cluster, K3S_VERSION, K3S_SHA256))
+      with k3s = nodes.Nodes([server, agent1, agent2], ["NodeK3s"]) {
+        cluster = K3s.machine(k3s, server, |r| r.server(K3S_VERSION, K3S_SHA256))
+        K3s.machine(k3s, agent1, |r| r.agent(cluster, K3S_VERSION, K3S_SHA256))
+        K3s.machine(k3s, agent2, |r| r.agent(cluster, K3S_VERSION, K3S_SHA256))
+      }
       with m = nodes.Machine(server) {
         k3s_running(m)
       }

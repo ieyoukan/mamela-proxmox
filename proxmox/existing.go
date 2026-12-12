@@ -192,10 +192,13 @@ func (*existingVMKind) Doc() string {
 
 func (*existingVMKind) Operations() []protocol.Operation {
 	return []protocol.Operation{
-		kit.Op(OpConfigureVM, atPool("VM.Config.CPU", "VM.Config.Memory", "VM.Config.Options"), setExistingVMConfig),
-		kit.Op(OpGrow, needs(atPool("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeDisk),
-		kit.Op(OpStart, atPool("VM.PowerMgmt"), startVM),
-		kit.Op(OpShutdown, atPool("VM.PowerMgmt"), shutdownVM),
+		// configure-vm stays for a VM that manages nothing: it puts back a tag a person removed. Its
+		// cores and memory are changed only when declared.
+		kit.Op(OpConfigureVM, needs(onlyIf(atGuest("VM.Config.CPU"), declares("cores")), onlyIf(atGuest("VM.Config.Memory"), declares("memoryMib")),
+			atGuest("VM.Config.Options")), setExistingVMConfig),
+		reachedIf(kit.Op(OpGrow, needs(atGuest("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeDisk), declares("diskGib")),
+		reachedIf(kit.Op(OpStart, atGuest("VM.PowerMgmt"), startVM), says("power", "running")),
+		reachedIf(kit.Op(OpShutdown, atGuest("VM.PowerMgmt"), shutdownVM), says("power", "stopped")),
 		kit.Unsupported(OpShrink, "shrinking a disk can destroy data"),
 		kit.Unsupported(OpMove, "Mamela never moves a VM to another node, pool or VMID: migrate it by hand (qm migrate) and declare where it is, "+
 			"or declare it where it is"),
@@ -203,9 +206,9 @@ func (*existingVMKind) Operations() []protocol.Operation {
 			"a VM Mamela makes is a ProxmoxVM"),
 		kit.Unsupported(OpOtherDisks, "Mamela grows only a VM's boot disk scsi0, and never attaches, detaches or resizes any other disk "+
 			"(scsi1 and above, such as proxmox-csi's volumes, ide2, virtio, sata)"),
-		kit.ExplicitOp(OpReboot, atPool("VM.PowerMgmt"), rebootVM),
-		kit.ExplicitOp(OpStop, atPool("VM.PowerMgmt"), stopVM),
-		kit.AdoptOp(OpAdopt, atPool("VM.Config.Options"), setMarker),
+		kit.ExplicitOp(OpReboot, atGuest("VM.PowerMgmt"), rebootVM),
+		kit.ExplicitOp(OpStop, atGuest("VM.PowerMgmt"), stopVM),
+		kit.AdoptOp(OpAdopt, atGuest("VM.Config.Options"), setMarker),
 	}
 }
 

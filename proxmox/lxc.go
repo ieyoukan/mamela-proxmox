@@ -337,20 +337,24 @@ func (*lxcKind) Doc() string {
 
 func (*lxcKind) Operations() []protocol.Operation {
 	return []protocol.Operation{
-		kit.Op(OpConfigureLXC, atPool("VM.Config.CPU", "VM.Config.Memory", "VM.Config.Options"), setLXCConfig),
-		kit.Op(OpGrowLXC, needs(atPool("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeLXC),
-		kit.Op(OpStartLXC, atPool("VM.PowerMgmt"), startLXC),
-		kit.Op(OpShutdownLXC, atPool("VM.PowerMgmt"), shutdownLXC),
+		// configure-lxc stays for a container that manages nothing: it puts back a tag a person
+		// removed. Its cores, memory and swap are changed only when declared.
+		kit.Op(OpConfigureLXC, needs(onlyIf(atGuest("VM.Config.CPU"), declares("cores")),
+			onlyIf(atGuest("VM.Config.Memory"), declares("memoryMib"), declares("swapMib")), atGuest("VM.Config.Options")), setLXCConfig),
+		reachedIf(kit.Op(OpGrowLXC, needs(atGuest("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeLXC), declares("rootfsGib")),
+		reachedIf(kit.Op(OpStartLXC, atGuest("VM.PowerMgmt"), startLXC), says("power", "running")),
+		reachedIf(kit.Op(OpShutdownLXC, atGuest("VM.PowerMgmt"), shutdownLXC), says("power", "stopped")),
 		kit.Unsupported(OpShrinkLXC, "shrinking a container's root filesystem can destroy data (Proxmox refuses it too)"),
 		kit.Unsupported(OpMoveLXC, "Mamela never moves a container to another node, pool or VMID: migrate it by hand (pct migrate) and declare "+
 			"where it is, or declare it where it is"),
 		kit.Unsupported(OpCreateLXC, "Mamela does not create containers: it adopts one a person made (declare its VMID, then adopt-lxc)"),
-		kit.ExplicitOp(OpRebootLXC, atPool("VM.PowerMgmt"), rebootLXC),
-		kit.ExplicitOp(OpStopLXC, atPool("VM.PowerMgmt"), stopLXC),
-		kit.AdoptOp(OpAdoptLXC, atPool("VM.Config.Options"), setLXCMarker),
+		kit.ExplicitOp(OpRebootLXC, atGuest("VM.PowerMgmt"), rebootLXC),
+		kit.ExplicitOp(OpStopLXC, atGuest("VM.PowerMgmt"), stopLXC),
+		kit.AdoptOp(OpAdoptLXC, atGuest("VM.Config.Options"), setLXCMarker),
 		// Explicit, not removing (kit.RemoveOp): a container is never deleted because its
-		// declaration is removed. Never on a named container (NamedPrivileges leaves it out).
-		kit.ExplicitOp(OpDeleteLXC, atPool("VM.PowerMgmt", "VM.Allocate"), shutdownLXCWait, deleteLXC),
+		// declaration is removed. Never on a named container (NamedPrivileges leaves it out; the
+		// manifest says so, and Mamela refuses to ask for it).
+		reachedIf(kit.ExplicitOp(OpDeleteLXC, atPool("VM.PowerMgmt", "VM.Allocate"), shutdownLXCWait, deleteLXC), says("named", "false", "null")),
 	}
 }
 
