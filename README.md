@@ -293,6 +293,16 @@ guard と plan が拒むもの（何も送りません）:
 
 `mamela provider script <pome-dir> proxmox permissions` は、名指ししたゲストの権限と、それが要る操作も示します。
 
+### `mamela check` が挙げるもの（0.3.3、Mamela の ADR 0021）
+
+マニフェストが、宣言から至る操作と権限の場所を、データで言います。`mamela check`・`mamela check --diff`・`mamela.caps` は、それに従って資源ごとに挙げます（それを読まない古い Mamela は、今までどおりすべてを pool で挙げます）。
+
+- **名指ししたゲスト（`named`）:** 権限の場所は、そのゲストの `/vms/<vmid>` です（pool ではない。bootstrap が ACL を付ける場所と同じ）。
+- **管理する値だけ:** `ProxmoxExistingVM` と `ProxmoxLXC` の `grow-vm-disk`・`grow-lxc-rootfs` は `diskGib`・`rootfsGib` を書いたときだけ、`start-*` は `power` が `running`、`shutdown-*` は `stopped` のときだけ挙がります。`configure-*` は、何も管理しないゲストにも残ります（人が外したタグを戻すため。`VM.Config.Options` だけ）。`VM.Config.CPU` は `cores`、`VM.Config.Memory` は `memoryMib`（コンテナは `swapMib` も）を書いたときだけです。
+- **名指ししたコンテナの `delete-lxc`:** 挙がりません（Mamela は消しません）。
+
+Mamela は、宣言から至りえない操作を、diff が返しても断り（MAM-PRV-0003）、`mamela act` で頼まれても行いません（MAM-PRV-0005）。
+
 ## 既存の VM を名指しで引き継ぐ
 
 本番のクラスタには、人が作った VM や、Terraform で作ったがもう Terraform で管理していない VM があります（別のノードにある、pool に入っていない、VMID が範囲の外）。これを、作り直さず、移さず、再起動もせずに、その場所のまま Mamela で見て、引き継げます。種類は `ProxmoxExistingVM` です（Mamela が作る `ProxmoxVM` とは別。イメージもネットワークも宣言しません）。名指しのしかた、権限の 2 段階、`/vms/<vmid>` にだけ付く ACL は、コンテナと同じです（上の「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
@@ -418,10 +428,10 @@ mamela import terraform --state /tmp/state.json --providers mamela.providers.tom
 
 ## 使い方
 
-宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で既存の VM の `named_vm` を足し、0.3.2 でメモリを使わない変更を空きメモリの下限で止めないようにしました）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
+宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で既存の VM の `named_vm` を足し、0.3.2 でメモリを使わない変更を空きメモリの下限で止めないようにし、0.3.3 で、宣言が至りうる操作と、名指しした guest の権限の場所（`/vms/<vmid>`）をマニフェストに書きました。Mamela の ADR 0021）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
 
 ```bash
-emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.2
+emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.3
 ```
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。
