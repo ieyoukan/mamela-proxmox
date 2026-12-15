@@ -380,6 +380,8 @@ fn main() {
     Kinds.provider(providers, |kinds| {
       kinds.proxmox_lxc(
         ProxmoxLxc(
+          bridge: None,
+          ipv4: None,
           name: "typed",
           node: "pve1",
           pool: "mamela",
@@ -398,6 +400,8 @@ fn main() {
       )
       kinds.proxmox_lxc(
         ProxmoxLxc(
+          bridge: None,
+          ipv4: None,
           name: "typed-far",
           node: "pve3",
           pool: "mamela",
@@ -498,6 +502,8 @@ fn main() {
     Kinds.provider(providers, |kinds| {
       kinds.proxmox_existing_vm(
         ProxmoxExistingVm(
+          bridge: None,
+          ipv4: None,
           name: "typed",
           node: "pve2",
           pool: "mamela",

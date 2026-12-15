@@ -608,7 +608,9 @@ func existingVMChanges(r protocol.Resource, s ExistingVMSpec, o protocol.Observe
 		out = append(out, *configure)
 	}
 	switch {
-	case s.Power == "running" && !st.Running:
+	// Do not boot on the old network when growth deferred the edit.
+	// Re-observe even a successful network change before starting.
+	case s.Power == "running" && !st.Running && (preview || !touchesNetwork(params)):
 		out = append(out, protocol.Change{Resource: r.ID, Kind: KindExistingVM, Op: OpStart, IDs: id, Late: true,
 			Requests: []protocol.Approved{req(startVM, nil)}, Reasons: []string{"start it, as declared (running)"}})
 	case s.Power == "stopped" && st.Running:

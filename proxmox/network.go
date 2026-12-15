@@ -211,7 +211,7 @@ func reserveIP(assigned map[netip.Addr]int64, raw string, id int64) {
 	assigned[ip] = id
 }
 
-func networkConflicts(assigned map[netip.Addr]int64, ch protocol.Change) []protocol.Finding {
+func networkConflicts(assigned map[netip.Addr]int64, guests []Guest, ch protocol.Change) []protocol.Finding {
 	var out []protocol.Finding
 	for _, a := range ch.Requests {
 		if a.Path != setLXCConfig.Path && a.Path != setConfig.Path {
@@ -221,11 +221,22 @@ func networkConflicts(assigned map[netip.Addr]int64, ch protocol.Change) []proto
 		if a.Path == setConfig.Path {
 			key = "ipconfig0"
 		}
-		if len(a.Params[key]) != 1 {
+		id, _ := strconv.ParseInt(ch.IDs["vmid"], 10, 64)
+		var raw string
+		switch {
+		case len(a.Params[key]) == 1:
+			raw = first(a.Params[key])
+		case a.Path == setConfig.Path && len(a.Params["net0"]) == 1:
+			// A bridge-only move exposes the unchanged cloud-init address to another LAN.
+			for _, g := range guests {
+				if g.VMID == id {
+					raw = g.IPConfig0
+					break
+				}
+			}
+		default:
 			continue
 		}
-		id, _ := strconv.ParseInt(ch.IDs["vmid"], 10, 64)
-		raw := first(a.Params[key])
 		opt, err := options(raw)
 		if err != nil {
 			continue

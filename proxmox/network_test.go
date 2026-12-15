@@ -117,3 +117,134 @@ func TestGuardVMNetwork(t *testing.T) {
 		t.Fatal("allowed missing cloud-init profile")
 	}
 }
+
+func TestNetworkDeferredBoot(t *testing.T) {
+	size := int64(32)
+	node := "pve3"
+	resource := protocol.Resource{ID: "ProxmoxExistingVM web"}
+	o := protocol.Observed{IDs: ids(node, 160), Version: "v"}
+	v := ExistingVMSpec{Node: node, VMID: 160, Named: true, Tag: "lab", Pool: "lab", DiskGib: &size, Bridge: "vmbr1", Power: "running"}
+	ct := LXCSpec{Node: node, VMID: 160, Named: true, Tag: "lab", Pool: "lab", RootfsGib: &size, Bridge: "vmbr1", Power: "running"}
+	for _, tt := range []struct {
+		disk   int64
+		bridge string
+		vm, ct protocol.Op
+	}{{16, "vmbr0", OpGrow, OpGrowLXC}, {32, "vmbr0", OpConfigureVM, OpConfigureLXC}, {32, "vmbr1", OpStart, OpStartLXC}} {
+		net := func(n string) string { return strings.Replace(n, "vmbr0", tt.bridge, 1) }
+		a := existingVMChanges(resource, v, o, ExistingVMState{Tagged: true, DiskGiB: tt.disk, Net0: net(vmNet)}, false)
+		b := lxcChanges(protocol.Resource{ID: "ProxmoxLXC web"}, ct, o, LXCState{Tagged: true, RootfsGiB: tt.disk, Net0: net(ctNet)}, false)
+		if len(a) != 1 || a[0].Op != tt.vm || len(b) != 1 || b[0].Op != tt.ct {
+			t.Fatalf("step %+v: VM %+v, LXC %+v", tt, a, b)
+		}
+	}
+}
+
+func TestBridgeOnlyIPConflict(t *testing.T) {
+	vm := Guest{VMID: 160, Type: "qemu", IPConfig0: cloudNet, Net0: strings.Replace(vmNet, "vmbr0", "vmbr1", 1)}
+	ct := Guest{VMID: 170, Type: "lxc", Net0: ctNet}
+	c := setVM160(map[string][]string{"net0": {vmNet}})
+	if got := checkStaticAddresses(settings, []Guest{vm, ct}, []protocol.Change{c}); len(got) != 1 || got[0].Code != "PVE-0306" {
+		t.Fatalf("bridge-only conflict: %+v", got)
+	}
+}
+
+func TestMixedNetworkGrants(t *testing.T) {
+	s := namedVMSettings(AccessChange)
+	s.Named[0].AllowNetwork = true
+	other := s.Named[0]
+	other.VMID++
+	other.IPv4 = wantIP
+	s.Named = append(s.Named, other)
+	m := New().Manifest()
+	a, _ := NamedPrivileges(m, s.Named[0])
+	b, _ := NamedPrivileges(m, s.Named[1])
+	if !slices.Contains(a, "VM.Config.Network") || slices.Contains(a, "VM.Config.Cloudinit") || !slices.Contains(b, "VM.Config.Cloudinit") || role(s, s.Named[0].path()) == role(s, s.Named[1].path()) {
+		t.Fatalf("not isolated: %v %v", a, b)
+	}
+}
+
+func TestPrimaryNetworkLifecycle(t *testing.T) {
+	for _, vm := range []bool{false, true} {
+		name := "lxc"
+		if vm {
+			name = "vm"
+		}
+		t.Run(name, func(t *testing.T) {
+			world := namedWorld()
+			s := namedSettings(AccessChange)
+			field := `"bridge":"vmbr0","ipv4":"` + wantIP + `"`
+			decl := namedDecl("named", "pve2", 150, field)
+			if vm {
+				world = namedVMWorld()
+				s = namedVMSettings(AccessChange)
+				decl = evmDecl("k3s-a", "pve3", 160, true, field)
+			}
+			n := &s.Named[0]
+			n.AllowNetwork = true
+			n.IPv4 = wantIP
+			world.Permissions = namedFacts(s).Permissions
+			v := world.VMs()[n.VMID]
+			v.Running = false
+			v.Tags = s.Tag
+			v.Description = LXCMarker("named")
+			v.Net0 = ctNet
+			if vm {
+				v.Description = ExistingVMMarker("k3s-a")
+				v.Net0 = vmNet
+				v.IPConfig0 = cloudNet
+			}
+			world.Put(v)
+			diff := func() []protocol.Change {
+				in := protocol.ObserveParams{Resources: []protocol.Resource{decl}}
+				o := observe(t, world, in)[decl.ID]
+				if !o.Owned {
+					t.Fatalf("ownership: %+v", o)
+				}
+				var result protocol.DiffResult
+				rpc(t, world, protocol.MethodDiff, protocol.DiffParams{Desired: in.Resources, Observed: []protocol.Observed{o}}, &result)
+				return result.Changes
+			}
+			changes := diff()
+			if len(changes) != 1 || len(changes[0].Requests) != 1 || !touchesNetwork(changes[0].Requests[0].Params) {
+				t.Fatalf("wanted primary network change: %+v", changes)
+			}
+			before := guardRPC(t, world, s, protocol.GuardBefore, nil, changes)
+			if got := codes(before.Findings, protocol.SeverityBlock); len(got) != 0 {
+				t.Fatalf("guard: %v", got)
+			}
+			c := changes[0]
+			v.Running = true
+			world.Put(v)
+			if err := applyLXC(t, world, c); err == nil {
+				t.Fatal("changed a running guest after guard")
+			}
+			v.Running = false
+			v.Serial++
+			world.Put(v)
+			if err := applyLXC(t, world, c); err == nil {
+				t.Fatal("stale request was sent")
+			}
+			changes = diff()
+			c = changes[0]
+			before = guardRPC(t, world, s, protocol.GuardBefore, nil, changes)
+			if got := codes(before.Findings, protocol.SeverityBlock); len(got) != 0 {
+				t.Fatal(got)
+			}
+			if err := applyLXC(t, world, c); err != nil {
+				t.Fatal(err)
+			}
+			if got := lookupLXC(t, world, c); got != protocol.LookupDone {
+				t.Fatal(got)
+			}
+			if got := diff(); len(got) != 0 {
+				t.Fatalf("did not converge: %+v", got)
+			}
+			if after := guardRPC(t, world, s, protocol.GuardAfter, before.Baseline, nil); len(codes(after.Findings, protocol.SeverityBlock)) != 0 {
+				t.Fatal(after.Findings)
+			}
+			if replay := guardRPC(t, world, s, protocol.GuardBefore, nil, changes); !slices.Contains(codes(replay.Findings, protocol.SeverityBlock), "PVE-0701") {
+				t.Error("stale plan accepted")
+			}
+		})
+	}
+}

@@ -1385,7 +1385,7 @@ func NamedPrivileges(m protocol.Manifest, n NamedGuest) (privs []string, reasons
 	reasons = map[string][]string{}
 	add := func(why string, needs []protocol.Need) {
 		for _, x := range needs {
-			if !n.AllowNetwork && (x.Capability == "VM.Config.Network" || x.Capability == "VM.Config.Cloudinit") {
+			if (!n.AllowNetwork && x.Capability == "VM.Config.Network") || ((!n.AllowNetwork || n.IPv4 == "") && x.Capability == "VM.Config.Cloudinit") {
 				continue
 			}
 			if x.Target.Ref != AtPool || !strings.HasPrefix(x.Capability, "VM.") {
@@ -1483,7 +1483,7 @@ func checkStaticAddresses(s GuardSettings, guests []Guest, changes []protocol.Ch
 	}
 	var out []protocol.Finding
 	for _, c := range changes {
-		out = append(out, networkConflicts(assigned, c)...)
+		out = append(out, networkConflicts(assigned, guests, c)...)
 		for _, a := range c.Artifacts {
 			if a.Kind != protocol.ArtifactSeed || a.Network == nil || a.Network.Mode != "static" {
 				continue

@@ -90,6 +90,8 @@ const (
 func role(g GuardSettings, path string) string {
 	if n, ok := namedAt(g, path); ok {
 		switch {
+		case n.AllowNetwork && n.Type == "qemu" && n.IPv4 == "":
+			return "MamelaLabNamedVMBridge"
 		case n.AllowNetwork && n.Type == "qemu":
 			return "MamelaLabNamedVMNetwork"
 		case n.AllowNetwork:
