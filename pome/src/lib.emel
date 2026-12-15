@@ -131,6 +131,30 @@ pub type Lxc(
   power: Option[Power],
 )
 
+## Manage capacity, startup and power together. Each value must be explicit.
+## Use this after checking the current sizes. Storage can only grow.
+pub fn managed_lxc(
+  name: String,
+  vmid: Int,
+  cores: Int,
+  memory_mib: Int,
+  swap_mib: Int,
+  rootfs_gib: Int,
+  onboot: Bool,
+  power: Power,
+) -> Lxc {
+  Lxc(
+    name:,
+    vmid:,
+    cores: Some(cores),
+    memory_mib: Some(memory_mib),
+    swap_mib: Some(swap_mib),
+    rootfs_gib: Some(rootfs_gib),
+    onboot: Some(onboot),
+    power: Some(power),
+  )
+}
+
 ## The container `name` with VMID `vmid`, none of whose values Mamela manages.
 pub fn lxc_of(name: String, vmid: Int) -> Lxc {
   Lxc(
@@ -191,6 +215,30 @@ pub type ExistingVm(
   hostpci: Option[List[Hostpci]],
   power: Option[Power],
 )
+
+## Manage capacity, startup and power together. Each value must be explicit.
+## Use this after checking the current sizes. Storage can only grow.
+pub fn managed_vm(
+  name: String,
+  vmid: Int,
+  cores: Int,
+  memory_mib: Int,
+  disk_gib: Int,
+  onboot: Bool,
+  power: Power,
+) -> ExistingVm {
+  ExistingVm(
+    name:,
+    vmid:,
+    cores: Some(cores),
+    memory_mib: Some(memory_mib),
+    disk_gib: Some(disk_gib),
+    onboot: Some(onboot),
+    machine: None,
+    hostpci: None,
+    power: Some(power),
+  )
+}
 
 ## The existing VM `name` with VMID `vmid`, none of whose values Mamela manages.
 pub fn existing_vm_of(name: String, vmid: Int) -> ExistingVm {

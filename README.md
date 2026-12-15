@@ -345,6 +345,15 @@ type = "qemu"          # VM
 access = "observe"     # 段 1: 見るだけ。引き継ぐと決めたら change にして bootstrap をもう一度
 ```
 
+既存の VM の容量と起動方針をまとめて管理する場合は、`Proxmox.managed_vm` で全項目を指定します。
+たとえば `px.named_vm("pve3", Proxmox.managed_vm("web", 160, 4, 4096, 32, False, Proxmox.Running))`
+はソケットあたり 4 コア、4096 MiB、起動ディスク 32 GiB、自動起動なし、稼働を宣言します。
+machine と PCI はこの関数では管理しません。既存の LXC には
+`Proxmox.managed_lxc("web", 160, 1, 512, 0, 8, True, Proxmox.Running)` を使えます。
+メモリの次は swap（MiB）、rootfs（GiB）です。縮小はできません。
+最初は観測と同じ値を入れ、plan で差分を確認してください。引き継ぎ前の観測や部分管理には引き続き
+`existing_vm_of` と `lxc_of` が使えます。
+
 宣言（`Proxmox.site` が開く `named_vm(node, vm)`。`Proxmox.NamedVms`）。`use Proxmox.Vms`・`Proxmox.Lxcs`・`Proxmox.NamedLxcs` だけを受け取ったレシピは、名指しした VM を宣言できません（コンパイルで止まる）。
 
 ```emela
