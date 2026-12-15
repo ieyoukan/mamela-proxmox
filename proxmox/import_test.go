@@ -309,7 +309,7 @@ target = "wasm"
 
 [dependencies]
 "github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
-"github.com/ieyoukan/mamela-proxmox/pome" = "v0.4.0"
+"github.com/ieyoukan/mamela-proxmox/pome" = "v0.4.1"
 
 [replace]
 "github.com/ieyoukan/mamela/pome/mamela" = { path = "` + filepath.Join(repo, "../mamela/pome/mamela") + `" }
@@ -380,6 +380,8 @@ fn main() {
     Kinds.provider(providers, |kinds| {
       kinds.proxmox_lxc(
         ProxmoxLxc(
+          bridge: None,
+          ipv4: None,
           name: "typed",
           node: "pve1",
           pool: "mamela",
@@ -398,6 +400,8 @@ fn main() {
       )
       kinds.proxmox_lxc(
         ProxmoxLxc(
+          bridge: None,
+          ipv4: None,
           name: "typed-far",
           node: "pve3",
           pool: "mamela",
@@ -498,6 +502,8 @@ fn main() {
     Kinds.provider(providers, |kinds| {
       kinds.proxmox_existing_vm(
         ProxmoxExistingVm(
+          bridge: None,
+          ipv4: None,
           name: "typed",
           node: "pve2",
           pool: "mamela",

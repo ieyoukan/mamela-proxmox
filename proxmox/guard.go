@@ -73,9 +73,11 @@ type NamedMapping struct {
 // NamedGuest is one existing guest named into the boundary: a guest a person made, outside the pool
 // and the VMID range, that Mamela may adopt where it is. It is never moved into the pool.
 type NamedGuest struct {
-	Node string `json:"node"`
-	VMID int64  `json:"vmid"`
-	Type string `json:"type"` // lxc (a ProxmoxLXC) or qemu (a ProxmoxExistingVM)
+	AllowNetwork bool   `json:"allow_network,omitempty"`
+	IPv4         string `json:"ipv4,omitempty"`
+	Node         string `json:"node"`
+	VMID         int64  `json:"vmid"`
+	Type         string `json:"type"` // lxc (a ProxmoxLXC) or qemu (a ProxmoxExistingVM)
 	// Access is what the operating token may do to it, a person's decision made in two steps:
 	// AccessObserve (VM.Audit: Mamela sees it, plans and previews, and changes nothing), then
 	// AccessChange (also what adopting and changing it need). The bootstrap script grants exactly
@@ -130,6 +132,17 @@ func ParseGuardSettings(b []byte) (GuardSettings, error) {
 		case n.Access != AccessObserve && n.Access != AccessChange:
 			return s, fmt.Errorf("%s: access %q is not %q (VM.Audit only: Mamela sees it and changes nothing) or %q (also what adopting "+
 				"and changing it need); a person decides, and the bootstrap script grants it", where, n.Access, AccessObserve, AccessChange)
+		}
+		if n.AllowNetwork && n.Access != AccessChange {
+			return s, fmt.Errorf("%s: allow_network requires change access", where)
+		}
+		if n.IPv4 != "" {
+			if !n.AllowNetwork {
+				return s, fmt.Errorf("%s: ipv4 requires allow_network", where)
+			}
+			if _, _, err := ipv4Profile(n.IPv4); err != nil {
+				return s, fmt.Errorf("%s: %w", where, err)
+			}
 		}
 		seen[n.VMID] = true
 	}
@@ -200,14 +213,15 @@ func (s GuardSettings) namedNodes() []string {
 
 // Guest is a VM or container as the audit token sees it.
 type Guest struct {
-	VMID         int64  `json:"vmid"`
-	Type         string `json:"type"` // qemu or lxc
-	Node         string `json:"node"`
-	Name         string `json:"name"`
-	Status       string `json:"status"`
-	Pool         string `json:"pool,omitempty"`
-	Uptime       int64  `json:"uptime,omitempty"`
-	ConfigDigest string `json:"configDigest,omitempty"` // empty when its node is offline
+	Net0, IPConfig0 string `json:"-"`
+	VMID            int64  `json:"vmid"`
+	Type            string `json:"type"` // qemu or lxc
+	Node            string `json:"node"`
+	Name            string `json:"name"`
+	Status          string `json:"status"`
+	Pool            string `json:"pool,omitempty"`
+	Uptime          int64  `json:"uptime,omitempty"`
+	ConfigDigest    string `json:"configDigest,omitempty"` // empty when its node is offline
 	// What a guest's configuration gives it, to count what a start or a resize adds (0 when
 	// unknown): a VM's memory and disk (scsi0), a container's memory and root filesystem.
 	MemoryMiB int64  `json:"memoryMiB,omitempty"`
@@ -398,6 +412,7 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 			if err := get(c, getLXCConfig, ids(g.Node, g.VMID), nil, &cfg); err != nil {
 				return nil, err
 			}
+			g.Net0 = cfg.Net0
 			g.ConfigDigest, g.MemoryMiB, g.DiskGiB, g.DiskStorage = cfg.Digest, cfg.MemoryMiB, cfg.RootfsGiB, diskStorage(cfg.Rootfs)
 		default:
 			var cfg vmConfig
@@ -405,6 +420,7 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 				return nil, err
 			}
 			g.ConfigDigest, g.MemoryMiB, g.DiskGiB, g.DiskStorage = cfg.Digest, cfg.Memory, cfg.DiskGiB, diskStorage(cfg.SCSI0)
+			g.Net0, g.IPConfig0 = cfg.Net0, cfg.IPConfig0
 			g.Machine, g.HostPCI = cfg.Machine, cfg.HostPCI
 			if m, ok := markerOf(Kind, cfg.Description); ok {
 				g.Network = m.Network
@@ -781,6 +797,7 @@ func Check(s GuardSettings, m protocol.Manifest, f *Facts, changes []protocol.Ch
 		add("PVE-0304", ok, "every change stays on node %s, in pool %s and VMIDs %d..%d%s", s.Node, s.Pool, s.VMIDMin, s.VMIDMax, named)
 	}
 	out = append(out, checkNamed(s, f.Guests)...)
+	out = append(out, checkGuestNetworks(s, f.Guests, changes)...)
 	out = append(out, checkStaticAddresses(s, f.Guests, changes)...)
 	out = append(out, checkPassthrough(s, f, changes)...)
 	return out
@@ -1282,6 +1299,10 @@ func Grants(m protocol.Manifest, s GuardSettings) []Grant {
 	by := map[string]*Grant{}
 	add := func(why string, needs []protocol.Need) {
 		for _, n := range needs {
+			// Only a named guest may opt into cloud-init edits.
+			if n.Capability == "VM.Config.Cloudinit" {
+				continue
+			}
 			paths := []string{refs.Replace(n.Target.Ref)}
 			if n.Target.Ref == AtMapping {
 				paths = s.mappingPaths() // each named mapping's, none when none is named
@@ -1364,6 +1385,9 @@ func NamedPrivileges(m protocol.Manifest, n NamedGuest) (privs []string, reasons
 	reasons = map[string][]string{}
 	add := func(why string, needs []protocol.Need) {
 		for _, x := range needs {
+			if (!n.AllowNetwork && x.Capability == "VM.Config.Network") || ((!n.AllowNetwork || n.IPv4 == "") && x.Capability == "VM.Config.Cloudinit") {
+				continue
+			}
 			if x.Target.Ref != AtPool || !strings.HasPrefix(x.Capability, "VM.") {
 				continue
 			}
@@ -1453,8 +1477,13 @@ func checkStaticAddresses(s GuardSettings, guests []Guest, changes []protocol.Ch
 			assigned[p.Addr().Unmap()] = g.VMID
 		}
 	}
+	for _, g := range guests {
+		reserveIP(assigned, g.Net0, g.VMID)
+		reserveIP(assigned, g.IPConfig0, g.VMID)
+	}
 	var out []protocol.Finding
 	for _, c := range changes {
+		out = append(out, networkConflicts(assigned, guests, c)...)
 		for _, a := range c.Artifacts {
 			if a.Kind != protocol.ArtifactSeed || a.Network == nil || a.Network.Mode != "static" {
 				continue

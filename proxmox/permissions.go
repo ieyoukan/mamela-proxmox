@@ -101,6 +101,7 @@ var ConfigParams = configParams()
 // LXCConfigParams are the privileges of each parameter of PUT /nodes/{node}/lxc/{vmid}/config
 // (check_ct_modify_config_perm).
 var LXCConfigParams = map[string][]Privilege{
+	"net0":        {at(AtPool, "primary interface", "VM.Config.Network"), at(AtBridge, "connect existing device", "SDN.Use")},
 	"digest":      nil,
 	"description": {at(AtPool, "append the marker (adopt-lxc)", "VM.Config.Options")},
 	"tags":        {at(AtPool, "add the tag (assert_tag_permissions)", "VM.Config.Options")},

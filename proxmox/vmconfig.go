@@ -59,6 +59,8 @@ type vmKey struct {
 
 // vmKeys is the table.
 var vmKeys = []vmKey{
+	{Key: "net0", Field: "bridge", Applies: appliesNextStart, Privs: []string{"VM.Config.Network"}, Why: "bridge of the existing primary device"},
+	{Key: "ipconfig0", Field: "ipv4", Applies: appliesNextStart, Privs: []string{"VM.Config.Cloudinit"}, Why: "cloud-init primary IPv4"},
 	{Key: "cores", Field: "cores", Applies: appliesNextStart, Privs: []string{"VM.Config.CPU"}, Why: "change the vCPUs"},
 	{Key: "memory", Field: "memoryMib", Applies: appliesNextStart, Privs: []string{"VM.Config.Memory"}, Why: "change the memory"},
 	{Key: "onboot", Field: "onboot", Applies: appliesNow, Privs: []string{"VM.Config.Options"}, Why: "start at boot (an existing VM)",
@@ -153,6 +155,9 @@ func (k vmKey) privileges() []Privilege {
 	for _, p := range k.Privs {
 		out = append(out, at(AtPool, k.Why, p))
 	}
+	if k.Key == "net0" {
+		out = append(out, at(AtBridge, "connect existing device", "SDN.Use"))
+	}
 	if k.Mapping != "" {
 		out = append(out, at(AtMapping, "use the resource mapping a device is passed through by (check_hostpci_perm)", "Mapping.Use"))
 	}
@@ -217,6 +222,8 @@ func configureVMNeeds() []protocol.Need {
 	for _, u := range uses {
 		var n []protocol.Need
 		switch u.ref {
+		case AtBridge:
+			n = atBridge(u.priv)
 		case AtMapping:
 			n = atMapping(u.priv)
 		default:

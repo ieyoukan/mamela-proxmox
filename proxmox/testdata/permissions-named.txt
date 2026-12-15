@@ -10,12 +10,12 @@ The operating token mamela@pve!lab gets exactly these privileges (from the provi
   VM.Config.Disk             create-vm, grow-vm-disk, create-template, grow-lxc-rootfs
   VM.Config.HWType           create-vm, create-template, configure-vm
   VM.Config.Memory           create-vm, finish-clone, resize-vm, configure-lxc, configure-vm
-  VM.Config.Network          create-vm, create-template
+  VM.Config.Network          create-vm, create-template, configure-lxc, configure-vm
   VM.Config.Options          create-vm, tag-vm, adopt-vm, create-template, finish-template, configure-lxc, adopt-lxc, configure-vm
   VM.PowerMgmt               start-vm, resize-vm, shutdown-vm, delete-vm, reboot-vm, reset-vm, stop-vm, start-lxc, shutdown-lxc, reboot-lxc, stop-lxc, delete-lxc
 
 /sdn/zones/localnetwork/vmbr0 (role MamelaLabNet)
-  SDN.Use                    create-vm, create-template
+  SDN.Use                    create-vm, create-template, configure-lxc, configure-vm
 
 /storage/local (role MamelaLabImage)
   Datastore.AllocateTemplate create-vm, finish-clone, create-template

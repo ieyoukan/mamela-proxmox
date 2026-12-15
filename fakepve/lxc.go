@@ -31,6 +31,9 @@ func (s *Server) containers(mux *http.ServeMux, changed changedFunc) {
 		cfg := map[string]any{"arch": "amd64", "hostname": v.Name, "digest": v.digest(), "memory": v.Memory, "swap": v.Swap,
 			"rootfs": rootfsOption(v), "onboot": boolNumber(v.Onboot), "ostype": "ubuntu", "unprivileged": 1,
 			"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:10:00,ip=dhcp,type=veth"}
+		if v.Net0 != "" {
+			cfg["net0"] = v.Net0
+		}
 		if v.Cores != 0 {
 			cfg["cores"] = v.Cores
 		}
@@ -62,6 +65,8 @@ func (s *Server) containers(mux *http.ServeMux, changed changedFunc) {
 			var err error
 			switch k {
 			case "digest":
+			case "net0":
+				next.Net0 = val
 			case "cores":
 				next.Cores, err = strconv.ParseInt(val, 10, 64)
 			case "memory":

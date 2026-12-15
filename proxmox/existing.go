@@ -32,7 +32,7 @@ import (
 //   - Managing: only the values its declaration gives (cores, memory, start at boot, its machine
 //     type, the PCI devices passed through to it by a resource mapping, the size of its boot disk
 //     scsi0, running or stopped): the keys of the table of a VM's configuration (vmconfig.go). An
-//     omitted value is never changed and makes no difference: its network, its cloud-init drive,
+//     omitted value is never changed and makes no difference: its cloud-init drive,
 //     its image, its other disks are never read into its state. Proxmox keeps new cores, memory,
 //     machine type and PCI devices pending until the VM next starts (unless its hotplug applies
 //     them at once): Mamela does not restart it, and its observation says what is pending (its
@@ -100,6 +100,8 @@ func parseExistingVMMarker(description string) (string, bool) {
 // the values Mamela manages. A value that is omitted is not managed: Mamela never changes it, and it
 // makes no difference. Its JSON is what the Pome's Proxmox.named_vm writes.
 type ExistingVMSpec struct {
+	Bridge  string `json:"bridge,omitempty" doc:"existing primary NIC bridge of a named guest; preserve MAC, VLAN, firewall and IPv6"`
+	IPv4    string `json:"ipv4,omitempty" doc:"primary IPv4, dhcp or host CIDR via gateway; a VM uses existing cloud-init ipconfig0"`
 	Node    string `json:"node" doc:"the Proxmox VE node the VM is on"`
 	Pool    string `json:"pool" doc:"the pool Mamela's token may change (the VM is in it, unless named)"`
 	Tag     string `json:"tag" doc:"the tag Mamela adds to the VM's tags"`
@@ -176,7 +178,7 @@ func existingVMSpec(v jsontext.Value) (ExistingVMSpec, error) {
 			seen[d.Mapping] = true
 		}
 	}
-	return s, nil
+	return s, validNetwork(s.Named, s.Bridge, s.IPv4)
 }
 
 func (s ExistingVMSpec) inRange(vmid int64) bool { return vmid >= s.VMIDMin && vmid <= s.VMIDMax }
@@ -199,11 +201,13 @@ func (s ExistingVMSpec) misplaced(id map[string]string, observedPool string) str
 }
 
 // ExistingVMState is what is observed of an existing VM: what its declaration may manage, and
-// nothing else (not its other disks, its network or its cloud-init drive).
+// nothing else (not its other disks or the contents of its cloud-init drive).
 type ExistingVMState struct {
-	Cores     int64 `json:"cores,omitzero"`
-	Sockets   int64 `json:"sockets,omitzero"`
-	MemoryMiB int64 `json:"memoryMiB,omitzero"`
+	Net0      string `json:"net0,omitempty"`
+	IPConfig0 string `json:"ipconfig0,omitempty"`
+	Cores     int64  `json:"cores,omitzero"`
+	Sockets   int64  `json:"sockets,omitzero"`
+	MemoryMiB int64  `json:"memoryMiB,omitzero"`
 	// DiskGiB and DiskStorage are its boot disk's (scsi0): 0 and "" when it has none.
 	DiskGiB     int64  `json:"diskGiB,omitzero"`
 	DiskStorage string `json:"diskStorage,omitempty"`
@@ -252,6 +256,7 @@ func (*existingVMKind) Operations() []protocol.Operation {
 		reachedIf(kit.Op(OpGrow, needs(atGuest("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeDisk), declares("diskGib")),
 		reachedIf(kit.Op(OpStart, atGuest("VM.PowerMgmt"), startVM), says("power", "running")),
 		reachedIf(kit.Op(OpShutdown, atGuest("VM.PowerMgmt"), shutdownVM), says("power", "stopped")),
+		kit.Unsupported(opUnsafeNetwork, networkHint),
 		kit.Unsupported(OpShrink, "shrinking a disk can destroy data"),
 		kit.Unsupported(OpMove, "Mamela never moves a VM to another node, pool or VMID: migrate it by hand (qm migrate) and declare where it is, "+
 			"or declare it where it is"),
@@ -306,7 +311,7 @@ func existingVMObject(g resource, cfg vmConfig, name string) kit.Object {
 	if !cfg.HasMemory {
 		memory = 512 // Proxmox's default
 	}
-	st := ExistingVMState{Cores: cfg.Cores, Sockets: cfg.Sockets, MemoryMiB: memory, Onboot: cfg.Onboot, Running: running, Pool: g.Pool,
+	st := ExistingVMState{Net0: cfg.Net0, IPConfig0: cfg.IPConfig0, Cores: cfg.Cores, Sockets: cfg.Sockets, MemoryMiB: memory, Onboot: cfg.Onboot, Running: running, Pool: g.Pool,
 		Tags: cfg.Tags, Machine: cfg.Machine}
 	for i, v := range cfg.HostPCI {
 		if st.Hostpci == nil {
@@ -501,8 +506,15 @@ func existingVMChanges(r protocol.Resource, s ExistingVMSpec, o protocol.Observe
 		return out
 	}
 
-	params := map[string][]string{}
+	params, netErr := networkParams(true, st.Net0, st.IPConfig0, s.Bridge, s.IPv4)
+	if netErr != nil {
+		unsupported(opUnsafeNetwork, netErr.Error())
+		return out
+	}
 	var why []string
+	if len(params) > 0 {
+		why = append(why, networkReason(true))
+	}
 	sized := false
 	if s.Cores != nil && *s.Cores != st.Cores {
 		params["cores"] = []string{strconv.FormatInt(*s.Cores, 10)}
@@ -596,7 +608,9 @@ func existingVMChanges(r protocol.Resource, s ExistingVMSpec, o protocol.Observe
 		out = append(out, *configure)
 	}
 	switch {
-	case s.Power == "running" && !st.Running:
+	// Do not boot on the old network when growth deferred the edit.
+	// Re-observe even a successful network change before starting.
+	case s.Power == "running" && !st.Running && (preview || !touchesNetwork(params)):
 		out = append(out, protocol.Change{Resource: r.ID, Kind: KindExistingVM, Op: OpStart, IDs: id, Late: true,
 			Requests: []protocol.Approved{req(startVM, nil)}, Reasons: []string{"start it, as declared (running)"}})
 	case s.Power == "stopped" && st.Running:
@@ -750,7 +764,10 @@ func (*existingVMKind) Done(c *kit.Client, ch protocol.Change, a protocol.Approv
 	if !mineVM(ch, cfg) {
 		return false, fmt.Errorf("VM %s is not %s's any more (its marker differs); nothing was done, observe and plan again", vmid, nameOf(ch.Resource))
 	}
-	return vmInEffect(g, cfg, a), nil
+	if vmInEffect(g, cfg, a) {
+		return true, nil
+	}
+	return false, networkReady(g.Status, cfg.Digest, ch, a)
 }
 
 // vmInEffect says whether a request's effect is there, on an existing VM.
@@ -776,6 +793,10 @@ func vmConfigHas(cfg vmConfig, params map[string][]string) bool {
 		switch k {
 		case "digest", "description":
 			continue
+		case "net0":
+			ok = networkMatches(cfg.Net0, first(v))
+		case "ipconfig0":
+			ok = networkMatches(cfg.IPConfig0, first(v))
 		case "cores":
 			ok = strconv.FormatInt(cfg.Cores, 10) == first(v)
 		case "memory":

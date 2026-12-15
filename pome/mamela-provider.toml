@@ -1,9 +1,9 @@
 # The provider program of this Pome. Mamela runs it isolated (WASM) and checks this sha256;
 # Pome.lock and the sumdb pin the whole Pome, this file and the program included.
 provider = "proxmox"
-version = "0.4.0"
+version = "0.4.1"
 program = "provider.wasm"
-sha256 = "9cc182ef4db60054420062841ad8834c354a50e7dacc65ec390fbf487c7b899e"
+sha256 = "1f51c2ab0d73a24583ad9033134b59d4f5f1f45e8babe64efbb043e8513c21aa"
 
 # The catalog of the API the provider calls (ADR 0008 of Mamela). Mamela classifies the program's
 # requests with it only when the operator names it (mamela.providers.toml: catalog = "pome:proxmox").

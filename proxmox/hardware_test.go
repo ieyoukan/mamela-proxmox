@@ -53,7 +53,7 @@ func setVM160(params map[string][]string) protocol.Change {
 // configure-vm, the permission of each key, the guard's list, and what delete may name (each set of
 // hostpci0..hostpci3, never a drive).
 func TestVMKeyTable(t *testing.T) {
-	want := []string{"cores", "memory", "onboot", "machine", "hostpci0", "hostpci1", "hostpci2", "hostpci3"}
+	want := []string{"net0", "ipconfig0", "cores", "memory", "onboot", "machine", "hostpci0", "hostpci1", "hostpci2", "hostpci3"}
 	if got := vmKeyNames(); !slices.Equal(got, want) {
 		t.Fatalf("keys: %v", got)
 	}

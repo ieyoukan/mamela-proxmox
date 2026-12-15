@@ -306,7 +306,7 @@ Mamela は、宣言から至りえない操作を、diff が返しても断り�
 
 ## 既存の VM を名指しで引き継ぐ
 
-本番のクラスタには、人が作った VM や、Terraform で作ったがもう Terraform で管理していない VM があります（別のノードにある、pool に入っていない、VMID が範囲の外）。これを、作り直さず、移さず、再起動もせずに、その場所のまま Mamela で見て、引き継げます。種類は `ProxmoxExistingVM` です（Mamela が作る `ProxmoxVM` とは別。イメージもネットワークも宣言しません）。名指しのしかた、権限の 2 段階、`/vms/<vmid>` にだけ付く ACL は、コンテナと同じです（上の「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
+本番のクラスタには、人が作った VM や、Terraform で作ったがもう Terraform で管理していない VM があります（別のノードにある、pool に入っていない、VMID が範囲の外）。これを、作り直さず、移さず、再起動もせずに、その場所のまま Mamela で見て、引き継げます。種類は `ProxmoxExistingVM` です（Mamela が作る `ProxmoxVM` とは別。イメージは指定しません。既存の net0 と IPv4 は任意です）。名指しのしかた、権限の 2 段階、`/vms/<vmid>` にだけ付く ACL は、コンテナと同じです（上の「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
 
 - **名指し:** guard の設定に `type = "qemu"` で書きます。ノードは、guard の `node` でなくても、クラスタのどのノードでもかまいません。名指ししない VM は、今までどおり読むだけです（`Foreign`）。pool と VMID の範囲の中の VM は、名指しせずに宣言できます。
 - **管理する値は書いたものだけ:** `cores`（ソケットあたり）、`memory_mib`、`disk_gib`（ブートディスク scsi0。大きくするだけ）、`onboot`、`machine`（`Q35Chipset`・`I440fxChipset`）、`hostpci`（PCI デバイス。「[PCI デバイスを渡す](#pci-デバイスを渡すパススルー)」）、`power`。どれも任意です。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
@@ -320,7 +320,7 @@ k3s の VM には、proxmox-csi が Kubernetes の PersistentVolume を、いつ
 
 - **触れるディスクは scsi0 だけ:** 大きくするのは scsi0 だけで、`disk_storage` にあるときだけです。カタログが resize の `disk` を `scsi0` に限り、guard も scsi0 以外の resize を止めます（PVE-0304）。scsi0 のない VM に `disk_gib` を書くと、plan に `change-vm-disks`（しない）と出ます。
 - **ほかのディスクを付けず、外さず、変えない:** 設定の変更で送る値は、設定のキーの表（cores・memory・onboot・machine・hostpci0〜3）・タグ・説明・digest と、PCI デバイスを外す `delete` だけです。カタログがこの組み合わせしか許さず（`delete` の値は hostpci0〜3 の組み合わせだけ）、guard もドライブ（scsi・ide・virtio・sata など）と、hostpci0〜3 のほかの `delete` を止めます。
-- **差分にしない:** 観測する状態に、scsi0 のほかのディスク・ネットワーク・cloud-init を入れません。ボリュームが付いても外れても、差分も drift も出ません。
+- **差分にしない:** 観測する状態に、scsi0 のほかのディスクを入れません。ボリュームが付いても外れても、差分も drift も出ません。
 - **observe と apply の間に付け外しがあったら:** 設定の digest が変わるので、Proxmox がその変更を拒みます（何も変わりません）。次の plan が、新しい digest でもう一度作ります。
 - **guard の後の検査:** 名指しした VM の設定の変化は見ません（ボリュームの付け外しで変わるため）。消えたこと、移ったこと、apply の変更によらない停止・再起動は止めます（PVE-0406）。
 
@@ -385,7 +385,7 @@ guard と plan が拒むもの（何も送りません）:
 | 名指しした VM が別のノードに移った（migrate）、コンテナだった、なくなった | 境界の外になる。plan は `create-existing-vm`（しない）として、どこにあるかを示す。`change` なら PVE-0305 がすべての apply を止める | 設定と宣言の `node` を今のノードにする、または名指しを外す |
 | Mamela が作った VM（`ProxmoxVM` のマーカー）、テンプレート | 引き継がない | `ProxmoxVM` として宣言する |
 | 準備のあとで設定が変わった（ディスクの付け外しなど） | Proxmox が digest で拒む。何も変わらない | もう一度観測して準備し直す |
-| scsi0 のほかのディスク、hostpci0〜3 のほかの `delete`、ネットワーク・cloud-init の変更 | Mamela は送らない。カタログと PVE-0304 も止める | 人が手で |
+| scsi0 のほかのディスク、hostpci0〜3 のほかの `delete`、net1 以降の変更 | Mamela は送らない。カタログと PVE-0304 も止める | 人が手で |
 | ディスクを小さくする | `shrink-vm-disk`（しない） | 宣言を今の大きさ以上にする |
 | 名指しした VM を消す | 操作がない。`delete-vm` も PVE-0304 が止め、Token に `VM.Allocate` もない | 人が手で（バックアップ、宣言と名指しを外して bootstrap、`qm destroy <vmid>`） |
 
@@ -691,3 +691,8 @@ go test ./...    # 適合試験（偽の Proxmox で）、guard、取り込み�
    - 権限が変わった: `proxmox/permissions.go` とマニフェストの needs を直します。bootstrap の実行し直しが要ります。
 4. `PVE_APIDOC=/tmp/apidoc-<版>.js ./build.sh` で作り直し、`git diff` でカタログとロックの差を確かめます。
 5. `PVE_APIDOC=/tmp/apidoc-<版>.js go test ./...` を通します。`PVE_APIDOC` がなければ、スキーマとの照合（`TestAgainstPVESchema`）だけは飛ばします（CI はこれ）。
+
+
+## 名指ししたゲストの主インターフェイス
+
+`Lxc` と `ExistingVm` の `bridge` と `ipv4` で net0 を管理できます。省略は管理対象外です。既存の直接のコンストラクタ呼び出しには両方の引数を足します。`managed_lxc` や `managed_vm` などのヘルパーは従来どおり使えます。詳細は [運用手順](docs/lab.md#primary-network) を参照してください。

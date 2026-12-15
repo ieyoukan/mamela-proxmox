@@ -39,9 +39,9 @@ type VM struct {
 	IDE2        string            // the seed's drive
 	// A VM someone else made (Terraform) may have more than one socket, its disk on another
 	// storage (local-lvm when empty) and its network device written out (net0).
-	Sockets     int64
-	DiskStorage string
-	Net0        string
+	Sockets         int64
+	DiskStorage     string
+	Net0, IPConfig0 string
 	// A container's swap (MiB) and whether it starts at boot; its root filesystem is DiskGiB on
 	// DiskStorage (local-lvm when empty), its cores none (all of the node's) when 0.
 	Swap   int64
@@ -338,6 +338,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for k, d := range pci {
 				cfg[k] = d
 			}
+			if v.IPConfig0 != "" {
+				cfg["ipconfig0"] = v.IPConfig0
+			}
 			switch {
 			case v.Net0 != "":
 				cfg["net0"] = v.Net0
@@ -535,7 +538,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		for k := range r.PostForm {
 			switch {
-			case slices.Contains([]string{"digest", "cores", "memory", "tags", "description", "ide2", "onboot", "machine", "delete"}, k):
+			case slices.Contains([]string{"digest", "cores", "memory", "tags", "description", "ide2", "onboot", "machine", "delete", "net0", "ipconfig0"}, k):
 			case isHostPCI(k):
 				// Proxmox lets only root pass a device by its address (check_hostpci_perm).
 				if !strings.HasPrefix(r.PostForm.Get(k), "mapping=") {
@@ -560,6 +563,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if _, ok := v.Drives["ide2"]; ok && r.PostForm.Get("ide2") != "" {
 			reply(w, 500, "ide2 is taken (its cloud-init drive)")
 			return
+		}
+		if net0 := r.PostForm.Get("net0"); net0 != "" {
+			v.Net0 = net0
+		}
+		if ip := r.PostForm.Get("ipconfig0"); ip != "" {
+			v.IPConfig0 = ip
 		}
 		if o := r.PostForm.Get("onboot"); o != "" {
 			v.Onboot = o == "1"

@@ -50,3 +50,29 @@ fn managed_lxc_includes_zero_swap() {
   assert json.contains("\"onboot\":true")
   assert json.contains("\"power\":\"stopped\"")
 }
+
+@test
+fn existing_primary_network() {
+  json = Mamela.to_json(
+    Mamela.declare(|_nodes, providers| {
+      Lib.site(providers, site(), |px| {
+        px.named_lxc(
+          "pve",
+          Lib.Lxc(bridge: Some("vmbr0"), ipv4: Some("dhcp"), ..Lib.lxc_of("web", 160)),
+        )
+        px.named_vm(
+          "pve",
+          Lib.ExistingVm(
+            bridge: Some("vmbr0"),
+            ipv4: Some("192.0.2.9/24 via 192.0.2.1"),
+            ..Lib.existing_vm_of("worker", 161),
+          ),
+        )
+        ()
+      })
+    }),
+  )
+  assert json.contains("\"bridge\":\"vmbr0\"")
+  assert json.contains("\"ipv4\":\"dhcp\"")
+  assert json.contains("\"ipv4\":\"192.0.2.9/24 via 192.0.2.1\"")
+}
