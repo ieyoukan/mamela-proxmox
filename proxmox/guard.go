@@ -1460,6 +1460,10 @@ func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []pr
 	for _, g := range f.Guests {
 		guests[strconv.FormatInt(g.VMID, 10)] = g
 	}
+	// Observations precede every request in this plan. Reserve physical slots
+	// across requests too, including different mappings for the same device.
+	type slotKey struct{ node, slot string }
+	reserved := map[slotKey]string{}
 	for _, c := range changes {
 		for _, r := range c.Requests {
 			if r.Path != setConfig.Path {
@@ -1477,6 +1481,15 @@ func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []pr
 				for _, key := range strings.Split(strings.Join(d, ","), ",") {
 					if strings.HasPrefix(key, "hostpci") {
 						touched = append(touched, key)
+					}
+				}
+			}
+			if m, ok := r.Params["machine"]; ok && machineType(strings.Join(m, ",")) != MachineQ35 {
+				// Devices omitted from this request stay attached.
+				for _, i := range slices.Sorted(maps.Keys(guests[vm].HostPCI)) {
+					key := "hostpci" + strconv.Itoa(i)
+					if !slices.Contains(touched, key) && parsePassthrough(guests[vm].HostPCI[i]).PCIe {
+						block("PVE-0507", "VM %s keeps %s (pcie=1): keep machine q35 or remove the PCI Express device in the same change", vm, key)
 					}
 				}
 			}
@@ -1559,6 +1572,14 @@ func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []pr
 				slots := map[string]bool{}
 				for _, d := range mine {
 					slots[pciSlot(d.ID)] = true
+				}
+				for _, slot := range slices.Sorted(maps.Keys(slots)) {
+					id := slotKey{node, slot}
+					if owner, ok := reserved[id]; ok {
+						block("PVE-0506", "%s: device %s on %s is also planned for %s: assign it only once", where, slot, node, owner)
+					} else {
+						reserved[id] = where
+					}
 				}
 				for _, group := range slices.Sorted(maps.Keys(groups)) {
 					var others []string

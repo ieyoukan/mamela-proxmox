@@ -446,7 +446,8 @@ func hostpciIndex(key string) (int, bool) {
 // (passed by its address, or with a ROM file).
 func hostpciChanges(declared []Hostpci, observed map[string]string) (set map[string]string, del, why []string, blocked string) {
 	have := map[int]string{}
-	for k, v := range observed {
+	for _, k := range slices.Sorted(maps.Keys(observed)) {
+		v := observed[k]
 		n, _ := strings.CutPrefix(k, "hostpci")
 		i, err := strconv.Atoi(n)
 		if err != nil {

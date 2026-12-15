@@ -476,3 +476,35 @@ func TestFakeHostPCI(t *testing.T) {
 		t.Fatalf("a stopped VM's device: %+v", v)
 	}
 }
+
+func TestPlannedPCIConflicts(t *testing.T) {
+	s := passthroughSettings()
+	f := passthroughFacts(s)
+	attach := func(id string) protocol.Change {
+		c := setVM160(map[string][]string{"machine": {"q35"}, "hostpci0": {"mapping=gpu,pcie=1"}})
+		c.IDs["vmid"] = id
+		return c
+	}
+	if fs := checkPassthrough(s, f, []protocol.Change{attach("160"), attach("161")}); !blocks(fs, "PVE-0506", "160") {
+		t.Errorf("shared device in one plan: %+v", fs)
+	}
+	f.Guests[3].Machine = "q35"
+	f.Guests[3].HostPCI = map[int]string{0: "mapping=gpu,pcie=1"}
+	change := setVM160(map[string][]string{"machine": {"pc"}})
+	if fs := checkPassthrough(s, f, []protocol.Change{change}); !blocks(fs, "PVE-0507", "hostpci0") {
+		t.Errorf("kept PCIe device on i440fx: %+v", fs)
+	}
+	change.Requests[0].Params["delete"] = []string{"hostpci0"}
+	if fs := checkPassthrough(s, f, []protocol.Change{change}); len(codes(fs, protocol.SeverityBlock)) > 0 {
+		t.Errorf("removed PCIe device: %+v", fs)
+	}
+}
+
+func TestStableUnsupportedSlot(t *testing.T) {
+	for range 100 {
+		_, _, _, reason := hostpciChanges(nil, map[string]string{"hostpci5": "mapping=b", "hostpci4": "mapping=a"})
+		if !strings.Contains(reason, "hostpci4") {
+			t.Fatal(reason)
+		}
+	}
+}
