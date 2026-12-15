@@ -128,6 +128,8 @@ pub type Lxc(
   swap_mib: Option[Int],
   rootfs_gib: Option[Int],
   onboot: Option[Bool],
+  bridge: Option[String],
+  ipv4: Option[String],
   power: Option[Power],
 )
 
@@ -151,6 +153,8 @@ pub fn managed_lxc(
     swap_mib: Some(swap_mib),
     rootfs_gib: Some(rootfs_gib),
     onboot: Some(onboot),
+    bridge: None,
+    ipv4: None,
     power: Some(power),
   )
 }
@@ -165,6 +169,8 @@ pub fn lxc_of(name: String, vmid: Int) -> Lxc {
     swap_mib: None,
     rootfs_gib: None,
     onboot: None,
+    bridge: None,
+    ipv4: None,
     power: None,
   )
 }
@@ -213,6 +219,8 @@ pub type ExistingVm(
   onboot: Option[Bool],
   machine: Option[Machine],
   hostpci: Option[List[Hostpci]],
+  bridge: Option[String],
+  ipv4: Option[String],
   power: Option[Power],
 )
 
@@ -236,6 +244,8 @@ pub fn managed_vm(
     onboot: Some(onboot),
     machine: None,
     hostpci: None,
+    bridge: None,
+    ipv4: None,
     power: Some(power),
   )
 }
@@ -251,6 +261,8 @@ pub fn existing_vm_of(name: String, vmid: Int) -> ExistingVm {
     onboot: None,
     machine: None,
     hostpci: None,
+    bridge: None,
+    ipv4: None,
     power: None,
   )
 }
@@ -355,7 +367,7 @@ pub effect NamedVms {
   ## `autoProviderEffects` allows it: its boot disk scsi0 grown in place (never shrunk), cores,
   ## memory and `onboot` written without a restart, and it is started or shut down as declared. It
   ## never attaches, detaches, resizes or compares another disk (proxmox-csi's volumes come and go),
-  ## nor changes its network or cloud-init. Removed from the declaration, it stays as it is: no
+  ## and manages net0 or ipconfig0 only by explicit opt-in. Removed from the declaration, it stays as it is: no
   ## operation deletes it; restarting and stopping it are explicit operations (`reboot-vm`, `stop-vm`).
   fn named_vm(node: String, vm: ExistingVm) -> Mamela.Node
 }
@@ -491,6 +503,8 @@ fn declare_lxc(
       swap_mib: ct.swap_mib,
       rootfs_gib: ct.rootfs_gib,
       onboot: ct.onboot,
+      bridge: ct.bridge,
+      ipv4: ct.ipv4,
       power: ct.power match {
         Some(Running) -> Some(Kinds.Running)
         Some(Stopped) -> Some(Kinds.Stopped)
@@ -531,6 +545,8 @@ fn declare_existing_vm(
         Some(devices) -> Some(Kinds.HostpciList(devices: devices.map(|d| hostpci_kind(d))))
         None          -> None
       },
+      bridge: vm.bridge,
+      ipv4: vm.ipv4,
       power: vm.power match {
         Some(Running) -> Some("running")
         Some(Stopped) -> Some("stopped")

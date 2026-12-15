@@ -45,7 +45,7 @@ import (
 // Name and Version are the provider's, as its manifest and Pome name them.
 const (
 	Name    = "proxmox"
-	Version = "0.4.0"
+	Version = "0.4.1"
 	// API is the API it talks to (its catalog: pome/catalogs/proxmox.json, "pome:proxmox").
 	API = "proxmox"
 )
@@ -293,17 +293,17 @@ func spec(v jsontext.Value) (Spec, error) {
 func (s Spec) inRange(vmid int64) bool { return vmid >= s.VMIDMin && vmid <= s.VMIDMax }
 
 type vmConfig struct {
-	Name        string // the VM's name
-	Digest      string
-	Description string
-	Cores       int64
-	Sockets     int64
-	Memory      int64
-	DiskGiB     int64
-	Tags        []string
-	Template    bool   // a template
-	SCSI0, IDE2 string // the disk (a linked clone's names its template's base disk) and the seed
-	Net0        string
+	Name            string // the VM's name
+	Digest          string
+	Description     string
+	Cores           int64
+	Sockets         int64
+	Memory          int64
+	DiskGiB         int64
+	Tags            []string
+	Template        bool   // a template
+	SCSI0, IDE2     string // the disk (a linked clone's names its template's base disk) and the seed
+	Net0, IPConfig0 string
 	// Onboot is whether it starts when its node boots; HasMemory whether its memory is set (512 MiB,
 	// Proxmox's default, when not).
 	Onboot, HasMemory bool
@@ -362,6 +362,7 @@ func (c *vmConfig) UnmarshalJSON(b []byte) error {
 		c.Sockets = 1
 	}
 	c.DiskGiB = diskBytes(text("scsi0")) >> 30
+	c.IPConfig0 = text("ipconfig0")
 	c.SCSI0, c.IDE2, c.Net0 = text("scsi0"), text("ide2"), text("net0")
 	c.Template = text("template") == "1"
 	c.Onboot, c.HasMemory = text("onboot") == "1", raw.has("memory")

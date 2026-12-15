@@ -128,6 +128,9 @@ func TestNamedPermissions(t *testing.T) {
 	if slices.Contains(change["/vms/150"].Privs, "VM.Allocate") {
 		t.Errorf("a named guest's grant holds VM.Allocate (delete-lxc): %v", change["/vms/150"].Privs)
 	}
+	net := namedSettings(AccessChange)
+	net.Named[0].AllowNetwork = true
+	withNetwork := byPath(net)
 	for _, k := range m.Kinds {
 		if k.Kind != KindLXC {
 			continue
@@ -139,7 +142,7 @@ func TestNamedPermissions(t *testing.T) {
 			for _, c := range o.Calls {
 				ps, _ := PrivilegesOf(c)
 				for _, p := range ps {
-					if p.Ref == AtPool && strings.HasPrefix(p.Privs[0], "VM.") && !slices.Contains(change["/vms/150"].Privs, p.Privs[0]) {
+					if p.Ref == AtPool && strings.HasPrefix(p.Privs[0], "VM.") && !slices.Contains(withNetwork["/vms/150"].Privs, p.Privs[0]) {
 						t.Errorf("%s: %s %s needs %s on the guest", o.Op, c.Method, c.Path, p.Privs[0])
 					}
 				}

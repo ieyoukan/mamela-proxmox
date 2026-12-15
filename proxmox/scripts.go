@@ -90,6 +90,10 @@ const (
 func role(g GuardSettings, path string) string {
 	if n, ok := namedAt(g, path); ok {
 		switch {
+		case n.AllowNetwork && n.Type == "qemu":
+			return "MamelaLabNamedVMNetwork"
+		case n.AllowNetwork:
+			return "MamelaLabNamedNetwork"
 		case n.Type == "qemu" && n.Access == AccessChange:
 			return RoleNamedVMChange
 		case n.Type == "qemu":

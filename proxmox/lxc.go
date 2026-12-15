@@ -74,7 +74,7 @@ const (
 var (
 	getLXCConfig = protocol.Call{Method: "GET", Path: "/nodes/{node}/lxc/{vmid}/config"}
 	// What each operation sends of the configuration: only what it changes.
-	setLXCConfig = protocol.Call{Method: "PUT", Path: "/nodes/{node}/lxc/{vmid}/config", Form: []string{"cores", "memory", "swap", "onboot", "tags", "digest"}}
+	setLXCConfig = protocol.Call{Method: "PUT", Path: "/nodes/{node}/lxc/{vmid}/config", Form: []string{"cores", "memory", "swap", "onboot", "net0", "tags", "digest"}}
 	setLXCMarker = protocol.Call{Method: "PUT", Path: setLXCConfig.Path, Form: []string{"description", "tags", "digest"}}
 	resizeLXC    = protocol.Call{Method: "PUT", Path: "/nodes/{node}/lxc/{vmid}/resize", Form: []string{"disk", "size", "digest"}}
 	startLXC     = protocol.Call{Method: "POST", Path: "/nodes/{node}/lxc/{vmid}/status/start"}
@@ -179,6 +179,8 @@ func withTag(tags []string, tag string) []string {
 // changes it, and it makes no difference. Its JSON is what the Pome's Proxmox.lxc writes (and
 // Proxmox.named_lxc, with named).
 type LXCSpec struct {
+	Bridge  string `json:"bridge,omitempty" doc:"existing primary NIC bridge of a named guest; preserve MAC, VLAN, firewall and IPv6"`
+	IPv4    string `json:"ipv4,omitempty" doc:"primary IPv4, dhcp or host CIDR via gateway; a VM uses existing cloud-init ipconfig0"`
 	Node    string `json:"node" doc:"the Proxmox VE node the container is on"`
 	Pool    string `json:"pool" doc:"the pool Mamela's token may change (the container is in it, unless named)"`
 	Tag     string `json:"tag" doc:"the tag Mamela adds to the container's tags"`
@@ -229,7 +231,7 @@ func lxcSpec(v jsontext.Value) (LXCSpec, error) {
 	case s.Power != "" && s.Power != "running" && s.Power != "stopped":
 		return s, fmt.Errorf("power %q is not running or stopped", s.Power)
 	}
-	return s, nil
+	return s, validNetwork(s.Named, s.Bridge, s.IPv4)
 }
 
 func (s LXCSpec) inRange(vmid int64) bool { return vmid >= s.VMIDMin && vmid <= s.VMIDMax }
@@ -254,6 +256,8 @@ func (s LXCSpec) misplaced(id map[string]string, observedPool string) string {
 
 // LXCState is what is observed of a container.
 type LXCState struct {
+	Net0 string `json:"net0,omitempty"`
+
 	Cores         int64    `json:"cores,omitzero"` // 0: all of the node's (none set)
 	MemoryMiB     int64    `json:"memoryMiB,omitzero"`
 	SwapMiB       int64    `json:"swapMiB,omitzero"`
@@ -279,6 +283,7 @@ type LXCState struct {
 
 // ctConfig is what is read of a container's configuration.
 type ctConfig struct {
+	Net0                          string
 	Digest, Description, Hostname string
 	Cores, MemoryMiB, SwapMiB     int64
 	Rootfs                        string
@@ -304,6 +309,7 @@ func (c *ctConfig) UnmarshalJSON(b []byte) error {
 	if !raw.has("swap") {
 		c.SwapMiB = 512
 	}
+	c.Net0 = raw.text("net0")
 	c.Rootfs = raw.text("rootfs")
 	c.RootfsGiB = diskBytes(c.Rootfs) >> 30
 	c.Onboot = raw.text("onboot") == "1" || raw.text("onboot") == "true"
@@ -340,10 +346,11 @@ func (*lxcKind) Operations() []protocol.Operation {
 		// configure-lxc stays for a container that manages nothing: it puts back a tag a person
 		// removed. Its cores, memory and swap are changed only when declared.
 		kit.Op(OpConfigureLXC, needs(onlyIf(atGuest("VM.Config.CPU"), declares("cores")),
-			onlyIf(atGuest("VM.Config.Memory"), declares("memoryMib"), declares("swapMib")), atGuest("VM.Config.Options")), setLXCConfig),
+			onlyIf(atGuest("VM.Config.Memory"), declares("memoryMib"), declares("swapMib")), onlyIf(atGuest("VM.Config.Network"), declares("bridge")), onlyIf(atBridge("SDN.Use"), declares("bridge")), atGuest("VM.Config.Options")), setLXCConfig),
 		reachedIf(kit.Op(OpGrowLXC, needs(atGuest("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeLXC), declares("rootfsGib")),
 		reachedIf(kit.Op(OpStartLXC, atGuest("VM.PowerMgmt"), startLXC), says("power", "running")),
 		reachedIf(kit.Op(OpShutdownLXC, atGuest("VM.PowerMgmt"), shutdownLXC), says("power", "stopped")),
+		kit.Unsupported(opUnsafeNetwork, networkHint),
 		kit.Unsupported(OpShrinkLXC, "shrinking a container's root filesystem can destroy data (Proxmox refuses it too)"),
 		kit.Unsupported(OpMoveLXC, "Mamela never moves a container to another node, pool or VMID: migrate it by hand (pct migrate) and declare "+
 			"where it is, or declare it where it is"),
@@ -386,7 +393,7 @@ func (k *lxcKind) List(c *kit.Client) ([]kit.Object, error) {
 
 func lxcObject(g resource, cfg ctConfig, name string) kit.Object {
 	running := g.Status == "running"
-	st := LXCState{Cores: cfg.Cores, MemoryMiB: cfg.MemoryMiB, SwapMiB: cfg.SwapMiB, RootfsGiB: cfg.RootfsGiB,
+	st := LXCState{Net0: cfg.Net0, Cores: cfg.Cores, MemoryMiB: cfg.MemoryMiB, SwapMiB: cfg.SwapMiB, RootfsGiB: cfg.RootfsGiB,
 		RootfsStorage: diskStorage(cfg.Rootfs), Onboot: cfg.Onboot, Running: running, Pool: g.Pool, Tags: cfg.Tags,
 		Protection: cfg.Protection, Lock: cfg.Lock}
 	if running {
@@ -592,8 +599,15 @@ func lxcChanges(r protocol.Resource, s LXCSpec, o protocol.Observed, st LXCState
 		return out
 	}
 
-	params := map[string][]string{}
+	params, netErr := networkParams(false, st.Net0, "", s.Bridge, s.IPv4)
+	if netErr != nil {
+		unsupported(opUnsafeNetwork, netErr.Error())
+		return out
+	}
 	var why []string
+	if len(params) > 0 {
+		why = append(why, networkReason(false))
+	}
 	live := false
 	if s.Cores != nil && *s.Cores != st.Cores {
 		was := strconv.FormatInt(st.Cores, 10)
@@ -885,7 +899,10 @@ func (*lxcKind) Done(c *kit.Client, ch protocol.Change, a protocol.Approved) (bo
 	if !mine(ch, cfg) {
 		return false, fmt.Errorf("container %s is not %s's any more (its marker differs); nothing was done, observe and plan again", vmid, nameOf(ch.Resource))
 	}
-	return inEffect(g, cfg, a), nil
+	if inEffect(g, cfg, a) {
+		return true, nil
+	}
+	return false, networkReady(g.Status, cfg.Digest, ch, a)
 }
 
 // deleteDone is Done for delete-lxc. A VMID no guest has any more is the container deleted (by an
@@ -982,6 +999,8 @@ func configHas(cfg ctConfig, params map[string][]string) bool {
 		switch k {
 		case "digest":
 			continue
+		case "net0":
+			ok = networkMatches(cfg.Net0, first(v))
 		case "cores":
 			ok = strconv.FormatInt(cfg.Cores, 10) == first(v)
 		case "memory":

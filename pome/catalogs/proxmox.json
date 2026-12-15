@@ -65,6 +65,7 @@
         "description",
         "digest",
         "memory",
+        "net0",
         "onboot",
         "swap",
         "tags"
@@ -228,8 +229,10 @@
         "hostpci2",
         "hostpci3",
         "ide2",
+        "ipconfig0",
         "machine",
         "memory",
+        "net0",
         "onboot",
         "tags"
       ],
