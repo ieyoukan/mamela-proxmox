@@ -1,6 +1,10 @@
 package catalogs
 
-import "github.com/ieyoukan/mamela/provider/protocol"
+import (
+	"github.com/ieyoukan/mamela/provider/protocol"
+
+	"github.com/ieyoukan/mamela-proxmox/proxmox"
+)
 
 // Review is what a person decided about one call (by its method and path, as the provider
 // declares it), beyond what the API schema says. Every call that is not a GET has one: a call that
@@ -41,7 +45,7 @@ var Reviewed = map[string]Review{
 		Why: "changes the configuration in place; only the parameters listed can be sent (vCPUs, memory, start at boot, tags, the " +
 			"description and the seed's CD-ROM): none removes, detaches or replaces a disk (no scsiN but the seed's ide2, no delete). " +
 			"Proxmox keeps new vCPUs and memory of a running VM pending until it next starts, unless its hotplug applies them",
-		Precondition: "digest", Measures: []protocol.Measure{cpu, memory}, Values: map[string][]string{"onboot": {"0", "1"}}},
+		Precondition: "digest", Measures: []protocol.Measure{cpu, memory}, Values: proxmox.ConfigValues()},
 	"POST /nodes/{node}/qemu/{vmid}/template": {Handler: "template", Effect: protocol.EffectChange,
 		Why: "converts a VM into a template in place: its disk becomes the read-only base of linked clones; no data is lost"},
 	"POST /nodes/{node}/qemu/{template}/clone": {Handler: "clone_vm", Effect: protocol.EffectCreate,

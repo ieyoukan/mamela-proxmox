@@ -808,9 +808,14 @@ func outsideContainer(s GuardSettings, c protocol.Change, guests []Guest) []stri
 	return out
 }
 
-// existingVMParams are the only parameters an existing VM's configuration changes may send: never a
-// drive (scsiN, ideN, virtioN, sataN, efidisk0, tpmstate0), never "delete" (which detaches one).
-var existingVMParams = []string{"cores", "memory", "onboot", "tags", "description", "digest"}
+// existingVMParams are the only parameters an existing VM's configuration changes may send: the
+// keys of the table (vmconfig.go), the tag and the marker, and the digest. Never a drive (scsiN,
+// ideN, virtioN, sataN, efidisk0, tpmstate0), never "delete" (which detaches one).
+var existingVMParams = append(vmKeyNames(), "tags", "description", "digest")
+
+// existingVMKeysText says which keys of an existing VM Mamela changes ("cores, memory, onboot,
+// tags").
+func existingVMKeysText() string { return strings.Join(append(vmKeyNames(), "tags"), ", ") }
 
 // outsideExistingVM lists how an existing VM's change leaves the boundary: the guest it names is
 // not a VM in the pool on the node (or, named, out of the pool where it is named), it sends a
@@ -847,7 +852,7 @@ func outsideExistingVM(s GuardSettings, c protocol.Change, guests []Guest) []str
 			for _, k := range slices.Sorted(maps.Keys(r.Params)) {
 				if !slices.Contains(existingVMParams, k) {
 					out = append(out, fmt.Sprintf("it sets %s of VM %s: Mamela changes only %s of an existing VM (never a disk, never delete)",
-						k, c.IDs["vmid"], strings.Join(existingVMParams[:4], ", ")))
+						k, c.IDs["vmid"], existingVMKeysText()))
 				}
 			}
 			if d, ok := r.Params["description"]; ok {

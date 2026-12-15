@@ -62,9 +62,15 @@ const (
 	OpOtherDisks       protocol.Op = "change-vm-disks"
 )
 
-// What an existing VM's operations send of its configuration: only what each changes. Never a
-// drive (scsiN, ideN, virtioN, sataN), never "delete".
-var setExistingVMConfig = protocol.Call{Method: "PUT", Path: setConfig.Path, Form: []string{"cores", "memory", "onboot", "tags", "digest"}}
+// What an existing VM's operations send of its configuration: only what each changes, the keys of
+// the table (vmconfig.go). Never a drive (scsiN, ideN, virtioN, sataN), never "delete".
+var setExistingVMConfig = protocol.Call{Method: "PUT", Path: setConfig.Path, Form: existingVMForm()}
+
+// existingVMForm is the form of configure-vm: the table's keys, the tag, and the digest the change
+// is based on.
+func existingVMForm() []string {
+	return append(append(vmKeyNames(), "tags"), "digest")
+}
 
 // The marker of an existing VM is one line of its description, appended to what people wrote there:
 // "Managed by Mamela (proxmox provider): VM <name>. Do not edit this line."
@@ -194,8 +200,8 @@ func (*existingVMKind) Operations() []protocol.Operation {
 	return []protocol.Operation{
 		// configure-vm stays for a VM that manages nothing: it puts back a tag a person removed. Its
 		// cores and memory are changed only when declared.
-		kit.Op(OpConfigureVM, needs(onlyIf(atGuest("VM.Config.CPU"), declares("cores")), onlyIf(atGuest("VM.Config.Memory"), declares("memoryMib")),
-			atGuest("VM.Config.Options")), setExistingVMConfig),
+		// Each key's privileges come from the table (vmconfig.go), used only when it is declared.
+		kit.Op(OpConfigureVM, configureVMNeeds(), setExistingVMConfig),
 		reachedIf(kit.Op(OpGrow, needs(atGuest("VM.Config.Disk"), atStorage("diskStorage", "Datastore.AllocateSpace")), resizeDisk), declares("diskGib")),
 		reachedIf(kit.Op(OpStart, atGuest("VM.PowerMgmt"), startVM), says("power", "running")),
 		reachedIf(kit.Op(OpShutdown, atGuest("VM.PowerMgmt"), shutdownVM), says("power", "stopped")),
