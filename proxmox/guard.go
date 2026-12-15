@@ -29,6 +29,10 @@ import (
 // The boundary is the pool and the VMID range on the node, and the guests the operator names one
 // by one (Named): existing guests elsewhere (another node, no pool, a VMID out of the range) that
 // Mamela may adopt where they are, without widening the boundary to their neighbours.
+//
+// A PCI device passed through to a VM is the host's, given away: the guard lets a change pass one
+// only by a resource mapping of the cluster the operator names (Mappings), and only when the node
+// can give it alone (PVE-05xx: its IOMMU on, its IOMMU group its own, no other guest having it).
 
 // GuardSettings are the operator's settings ([provider.proxmox.guard] in mamela.providers.toml):
 // the lab boundary and the safety thresholds. They are not secret.
@@ -53,6 +57,17 @@ type GuardSettings struct {
 	// ([[provider.proxmox.guard.named]]): outside the pool and the VMID range, each is inside only
 	// where it is named (its node and type), and the operating token reaches only its /vms/<vmid>.
 	Named []NamedGuest `json:"named,omitempty"`
+	// Mappings are the PCI resource mappings of the cluster that Mamela may pass through to the VMs
+	// inside the boundary ([[provider.proxmox.guard.mappings]]): the operating token holds
+	// Mapping.Use on each one's /mapping/pci/<id> only, and the guard blocks any other.
+	Mappings []NamedMapping `json:"mappings,omitempty"`
+}
+
+// NamedMapping is one PCI resource mapping of the cluster (Datacenter > Resource Mappings > PCI
+// Devices) named for Mamela: a person makes it, as root (it names the host's devices, node by
+// node); Mamela never makes, changes or removes one.
+type NamedMapping struct {
+	ID string `json:"id"`
 }
 
 // NamedGuest is one existing guest named into the boundary: a guest a person made, outside the pool
@@ -118,7 +133,32 @@ func ParseGuardSettings(b []byte) (GuardSettings, error) {
 		}
 		seen[n.VMID] = true
 	}
+	mappings := map[string]bool{}
+	for _, mp := range s.Mappings {
+		where := fmt.Sprintf("[[provider.proxmox.guard.mappings]] id %q", mp.ID)
+		switch {
+		case !mappingIDRe.MatchString(mp.ID):
+			return s, fmt.Errorf("%s: not the id of a resource mapping (a letter, then letters, digits, _ and -)", where)
+		case mappings[mp.ID]:
+			return s, fmt.Errorf("%s: named twice; name each mapping once", where)
+		}
+		mappings[mp.ID] = true
+	}
 	return s, nil
+}
+
+// mapping says whether the settings name a PCI resource mapping.
+func (s GuardSettings) mapping(id string) bool {
+	return slices.ContainsFunc(s.Mappings, func(m NamedMapping) bool { return m.ID == id })
+}
+
+// mappingPaths are the ACL paths of the named mappings (/mapping/pci/<id>).
+func (s GuardSettings) mappingPaths() []string {
+	var out []string
+	for _, m := range s.Mappings {
+		out = append(out, strings.Replace(AtMapping, "{mapping}", m.ID, 1))
+	}
+	return out
 }
 
 func (s GuardSettings) inRange(vmid int64) bool { return vmid >= s.VMIDMin && vmid <= s.VMIDMax }
@@ -175,6 +215,12 @@ type Guest struct {
 	Network   string `json:"network,omitempty"` // network recorded in the provider ownership marker
 	// DiskStorage is the storage of a container's root filesystem, or of a VM's disk scsi0.
 	DiskStorage string `json:"diskStorage,omitempty"`
+	// A VM's machine type and PCI devices passed through (hostpciN, by their number), as its
+	// configuration has them, and the memory it uses now (MiB, while it runs): what the checks of
+	// passthrough read (PVE-05xx, NeedOf). Not part of the baseline.
+	Machine    string         `json:"-"`
+	HostPCI    map[int]string `json:"-"`
+	MemUsedMiB int64          `json:"-"`
 }
 
 // Facts are what the guard decides from. Gathering is apart from checking, so that the checks are
@@ -192,6 +238,78 @@ type Facts struct {
 	// NamedNodes are the room on each other node a named guest is on (GuardSettings.namedNodes):
 	// a change of a named guest there needs its room there.
 	NamedNodes map[string]Room
+	// Mappings are the cluster's PCI resource mappings the audit token sees (id -> node -> entry),
+	// and PCI the PCI devices of each node inside the boundary that a named mapping has an entry
+	// on: read only when the settings name mappings.
+	Mappings map[string]map[string]MappingEntry
+	PCI      map[string][]PCIDevice
+}
+
+// MappingEntry is a PCI resource mapping's entry for one node: the device's addresses (one, or
+// several Proxmox may choose from), the vendor and device IDs it expects ("10de:1c03"), and the
+// IOMMU group it expects (-1 when it says none).
+type MappingEntry struct {
+	Paths      []string
+	ID         string
+	IOMMUGroup int
+}
+
+// parseMappingEntry reads one entry of a mapping's map ("node=pve,path=0000:01:00.0,id=10de:1c03,iommugroup=14").
+func parseMappingEntry(v string) (node string, e MappingEntry) {
+	e.IOMMUGroup = -1
+	for part := range strings.SplitSeq(v, ",") {
+		k, x, _ := strings.Cut(part, "=")
+		switch k {
+		case "node":
+			node = x
+		case "path":
+			e.Paths = strings.Split(x, ";")
+		case "id":
+			e.ID = x
+		case "iommugroup":
+			if n, err := strconv.Atoi(x); err == nil {
+				e.IOMMUGroup = n
+			}
+		}
+	}
+	return node, e
+}
+
+// PCIDevice is a PCI device of a node (GET /nodes/{node}/hardware/pci; bridges, memory
+// controllers and processors are left out, as Proxmox lists them): its address
+// ("0000:01:00.0"), class, vendor and device IDs ("0x10de", "0x1c03"), and its IOMMU group (-1 when
+// the node's IOMMU is off).
+type PCIDevice struct {
+	ID         string `json:"id"`
+	Class      string `json:"class"`
+	Vendor     string `json:"vendor"`
+	Device     string `json:"device"`
+	IOMMUGroup int    `json:"iommugroup"`
+}
+
+// pciMatches says whether a device of a node (its address, "0000:01:00.1") is one a mapping's path
+// names: that function ("0000:01:00.1"), or every function of a device ("0000:01:00").
+func pciMatches(path, id string) bool {
+	if strings.Count(path, ":") == 1 {
+		path = "0000:" + path
+	}
+	if strings.Contains(path[strings.LastIndexByte(path, ':')+1:], ".") {
+		return strings.EqualFold(path, id)
+	}
+	return pciSlot(id) == strings.ToLower(path)
+}
+
+// pciSlot is a PCI address without its function ("0000:01:00.1" -> "0000:01:00"): the device, whose
+// functions (a GPU's display and audio) go to a guest together. A short address ("01:00.0") gets
+// the domain 0000.
+func pciSlot(addr string) string {
+	if strings.Count(addr, ":") == 1 {
+		addr = "0000:" + addr
+	}
+	if i := strings.LastIndexByte(addr, '.'); i > strings.LastIndexByte(addr, ':') {
+		addr = addr[:i]
+	}
+	return strings.ToLower(addr)
 }
 
 // Room is what a node has left: whether it is online, its memory available and its disk storage's
@@ -208,10 +326,15 @@ var (
 	storageStatus = protocol.Call{Method: "GET", Path: "/nodes/{node}/storage/{storage}/status"}
 	storages      = protocol.Call{Method: "GET", Path: "/nodes/{node}/storage", Query: []string{"content"}}
 	permissions   = protocol.Call{Method: "GET", Path: "/access/permissions", Query: []string{"userid", "path"}}
+	// The cluster's PCI resource mappings (listed for whoever may audit, use or change each) and a
+	// node's PCI devices (Sys.Audit): read only when the settings name mappings.
+	pciMappings = protocol.Call{Method: "GET", Path: "/cluster/mapping/pci"}
+	nodePCI     = protocol.Call{Method: "GET", Path: "/nodes/{node}/hardware/pci"}
 )
 
 // GuardCalls are the reads the guard makes.
-var GuardCalls = []protocol.Call{clusterStatus, listVMs, getConfig, getLXCConfig, nodeStatus, storageStatus, storages, permissions}
+var GuardCalls = []protocol.Call{clusterStatus, listVMs, getConfig, getLXCConfig, nodeStatus, storageStatus, storages, permissions,
+	pciMappings, nodePCI}
 
 // Gather reads the facts through the host (the audit token).
 func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
@@ -252,6 +375,7 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 		Pool     string `json:"pool"`
 		Uptime   int64  `json:"uptime"`
 		Template int    `json:"template"`
+		Mem      int64  `json:"mem"`
 	}
 	if err := get(c, listVMs, nil, map[string][]string{"type": {"vm"}}, &rs); err != nil {
 		return nil, err
@@ -261,6 +385,9 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 			continue
 		}
 		g := Guest{VMID: r.VMID, Type: r.Type, Node: r.Node, Name: r.Name, Status: r.Status, Pool: r.Pool, Uptime: r.Uptime}
+		if r.Status == "running" {
+			g.MemUsedMiB = r.Mem >> 20
+		}
 		switch {
 		case !online[g.Node]:
 		case g.Type == "lxc":
@@ -275,6 +402,7 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 				return nil, err
 			}
 			g.ConfigDigest, g.MemoryMiB, g.DiskGiB, g.DiskStorage = cfg.Digest, cfg.Memory, cfg.DiskGiB, diskStorage(cfg.SCSI0)
+			g.Machine, g.HostPCI = cfg.Machine, cfg.HostPCI
 			if m, ok := markerOf(Kind, cfg.Description); ok {
 				g.Network = m.Network
 			} else if m, ok := parseOldMarker(cfg.Description); ok {
@@ -321,7 +449,46 @@ func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
 	if err := get(c, permissions, nil, map[string][]string{"userid": {s.OperatingToken}}, &f.Permissions); err != nil {
 		return nil, fmt.Errorf("the operating token's permissions: %w", err)
 	}
+	if len(s.Mappings) > 0 {
+		if err := gatherPCI(c, s, f, online); err != nil {
+			return nil, err
+		}
+	}
 	return f, nil
+}
+
+// gatherPCI reads the cluster's PCI resource mappings, and the PCI devices of each online node of
+// the boundary (the settings' node, those of named guests) that a named mapping has an entry on.
+func gatherPCI(c *kit.Client, s GuardSettings, f *Facts, online map[string]bool) error {
+	var ms []struct {
+		ID  string   `json:"id"`
+		Map []string `json:"map"`
+	}
+	if err := get(c, pciMappings, nil, nil, &ms); err != nil {
+		return fmt.Errorf("the cluster's PCI resource mappings: %w", err)
+	}
+	f.Mappings = map[string]map[string]MappingEntry{}
+	for _, m := range ms {
+		f.Mappings[m.ID] = map[string]MappingEntry{}
+		for _, v := range m.Map {
+			if node, e := parseMappingEntry(v); node != "" {
+				f.Mappings[m.ID][node] = e
+			}
+		}
+	}
+	f.PCI = map[string][]PCIDevice{}
+	for _, node := range append([]string{s.Node}, s.namedNodes()...) {
+		used := slices.ContainsFunc(s.Mappings, func(m NamedMapping) bool { _, ok := f.Mappings[m.ID][node]; return ok })
+		if !online[node] || !used {
+			continue
+		}
+		var ds []PCIDevice
+		if err := get(c, nodePCI, map[string]string{"node": node}, nil, &ds); err != nil {
+			return fmt.Errorf("the PCI devices of node %s: %w", node, err)
+		}
+		f.PCI[node] = ds
+	}
+	return nil
 }
 
 // memAvailable is the memory available on a node (bytes).
@@ -358,6 +525,8 @@ func storageUse(c *kit.Client, node, storage string) (total, used int64, err err
 //
 //   - a VM created and started: its memory and disk, once;
 //   - a stopped guest started: its memory (its new memory if it is resized too);
+//   - a running VM that has or is given a PCI device passed through: what of its memory it does
+//     not use now (all of it is pinned when it next starts: no ballooning, no sharing);
 //   - a running guest resized: what its memory grows by;
 //   - a disk grown: what it grows by (a container's root filesystem only when it is on the disk
 //     storage: one elsewhere is outside the boundary, PVE-0304).
@@ -375,6 +544,7 @@ func NeedOf(changes []protocol.Change, guests []Guest, diskStorage string) Need 
 	type vm struct {
 		created, started bool
 		memory, disk     int64 // asked by the changes (0: not changed)
+		passthrough      bool  // the changes pass a PCI device through to it
 	}
 	byVMID := map[string]*vm{}
 	var order []string
@@ -394,6 +564,9 @@ func NeedOf(changes []protocol.Change, guests []Guest, diskStorage string) Need 
 			case createVM.Path, setConfig.Path, setLXCConfig.Path:
 				if x := r.Params["memory"]; len(x) == 1 {
 					v.memory, _ = strconv.ParseInt(x[0], 10, 64)
+				}
+				for k := range r.Params {
+					v.passthrough = v.passthrough || strings.HasPrefix(k, "hostpci")
 				}
 			case resizeDisk.Path, resizeLXC.Path:
 				if x := r.Params["size"]; len(x) == 1 {
@@ -428,9 +601,14 @@ func NeedOf(changes []protocol.Change, guests []Guest, diskStorage string) Need 
 		if v.memory > 0 {
 			memory = v.memory
 		}
+		pinned := g.Type == "qemu" && (v.passthrough || len(g.HostPCI) > 0)
 		switch {
 		case !running && v.started:
 			n.MemoryMiB += memory
+		case running && pinned:
+			if d := memory - g.MemUsedMiB; d > 0 {
+				n.MemoryMiB += d
+			}
 		case running && v.memory > g.MemoryMiB:
 			n.MemoryMiB += v.memory - g.MemoryMiB
 		}
@@ -561,6 +739,7 @@ func Check(s GuardSettings, m protocol.Manifest, f *Facts, changes []protocol.Ch
 	}
 	out = append(out, checkNamed(s, f.Guests)...)
 	out = append(out, checkStaticAddresses(s, f.Guests, changes)...)
+	out = append(out, checkPassthrough(s, f, changes)...)
 	return out
 }
 
@@ -809,13 +988,23 @@ func outsideContainer(s GuardSettings, c protocol.Change, guests []Guest) []stri
 }
 
 // existingVMParams are the only parameters an existing VM's configuration changes may send: the
-// keys of the table (vmconfig.go), the tag and the marker, and the digest. Never a drive (scsiN,
-// ideN, virtioN, sataN, efidisk0, tpmstate0), never "delete" (which detaches one).
-var existingVMParams = append(vmKeyNames(), "tags", "description", "digest")
+// keys of the table (vmconfig.go), the tag and the marker, "delete" of a removable key of the table
+// only, and the digest. Never a drive (scsiN, ideN, virtioN, sataN, efidisk0, tpmstate0).
+var existingVMParams = append(vmKeyNames(), "tags", "description", "delete", "digest")
 
-// existingVMKeysText says which keys of an existing VM Mamela changes ("cores, memory, onboot,
-// tags").
-func existingVMKeysText() string { return strings.Join(append(vmKeyNames(), "tags"), ", ") }
+// existingVMKeysText says which keys of an existing VM Mamela changes ("cores, memory, ...,
+// hostpci0..hostpci3").
+func existingVMKeysText() string {
+	var out []string
+	for _, k := range vmKeys {
+		if n := k.names(); len(n) > 1 {
+			out = append(out, n[0]+".."+n[len(n)-1])
+		} else {
+			out = append(out, n[0])
+		}
+	}
+	return strings.Join(append(out, "tags"), ", ")
+}
 
 // outsideExistingVM lists how an existing VM's change leaves the boundary: the guest it names is
 // not a VM in the pool on the node (or, named, out of the pool where it is named), it sends a
@@ -851,8 +1040,17 @@ func outsideExistingVM(s GuardSettings, c protocol.Change, guests []Guest) []str
 		case setConfig.Path:
 			for _, k := range slices.Sorted(maps.Keys(r.Params)) {
 				if !slices.Contains(existingVMParams, k) {
-					out = append(out, fmt.Sprintf("it sets %s of VM %s: Mamela changes only %s of an existing VM (never a disk, never delete)",
+					out = append(out, fmt.Sprintf("it sets %s of VM %s: Mamela changes only %s of an existing VM (never a disk)",
 						k, c.IDs["vmid"], existingVMKeysText()))
+				}
+			}
+			if d, ok := r.Params["delete"]; ok {
+				removable := removableNames()
+				for _, key := range strings.Split(strings.Join(d, ","), ",") {
+					if !slices.Contains(removable, key) {
+						out = append(out, fmt.Sprintf("it deletes %q of VM %s: Mamela removes only %s of an existing VM (never a disk)",
+							key, c.IDs["vmid"], strings.Join(removable, ", ")))
+					}
 				}
 			}
 			if d, ok := r.Params["description"]; ok {
@@ -1033,23 +1231,30 @@ type Grant struct {
 
 // Grants are every permission the operating token needs, from the manifest's needs (observing and
 // every supported operation) with the settings filled in, and those of each named guest on its own
-// /vms/<vmid> (NamedPrivileges). The pool's grant comes first.
+// /vms/<vmid> (NamedPrivileges). A need on a resource mapping (AtMapping) is granted on each named
+// mapping's /mapping/pci/<id>, and on none when the settings name none. The pool's grant comes
+// first.
 func Grants(m protocol.Manifest, s GuardSettings) []Grant {
 	refs := strings.NewReplacer("{pool}", s.Pool, "{diskStorage}", s.DiskStorage, "{imageStorage}", s.ImageStorage, "{bridge}", s.Bridge, "{node}", s.Node)
 	by := map[string]*Grant{}
 	add := func(why string, needs []protocol.Need) {
 		for _, n := range needs {
-			path := refs.Replace(n.Target.Ref)
-			g := by[path]
-			if g == nil {
-				g = &Grant{Path: path, Reasons: map[string][]string{}}
-				by[path] = g
+			paths := []string{refs.Replace(n.Target.Ref)}
+			if n.Target.Ref == AtMapping {
+				paths = s.mappingPaths() // each named mapping's, none when none is named
 			}
-			if !slices.Contains(g.Privs, n.Capability) {
-				g.Privs = append(g.Privs, n.Capability)
-			}
-			if !slices.Contains(g.Reasons[n.Capability], why) {
-				g.Reasons[n.Capability] = append(g.Reasons[n.Capability], why)
+			for _, path := range paths {
+				g := by[path]
+				if g == nil {
+					g = &Grant{Path: path, Reasons: map[string][]string{}}
+					by[path] = g
+				}
+				if !slices.Contains(g.Privs, n.Capability) {
+					g.Privs = append(g.Privs, n.Capability)
+				}
+				if !slices.Contains(g.Reasons[n.Capability], why) {
+					g.Reasons[n.Capability] = append(g.Reasons[n.Capability], why)
+				}
 			}
 		}
 	}
@@ -1226,4 +1431,210 @@ func checkStaticAddresses(s GuardSettings, guests []Guest, changes []protocol.Ch
 		}
 	}
 	return out
+}
+
+// checkPassthrough checks each PCI device the changes pass through to a VM (a hostpciN they set):
+//
+//   - PVE-0501: by a resource mapping the settings name, with only the options Mamela writes (never
+//     by its address, never a ROM file);
+//   - PVE-0502: the mapping exists (as the audit token sees it), with an entry for the VM's node;
+//   - PVE-0503: its device is on the node, and is the one the mapping expects (vendor and device
+//     IDs): the hardware has not changed under it;
+//   - PVE-0504: the node's IOMMU is on (the device is in an IOMMU group);
+//   - PVE-0505: no other device is in its IOMMU group but its own functions (a GPU's display and
+//     audio): passing it through would take the others from the host too;
+//   - PVE-0506: no other guest on the node has it, by the mapping or by the device's address,
+//     running or not (two VMs sharing one start apart only);
+//   - PVE-0507: a PCI Express device (pcie=1) is given to a VM whose machine is q35 (as the change
+//     leaves it).
+//
+// A device a change replaces or removes ("delete") is checked too: Proxmox checks Mapping.Use on its
+// mapping as well (check_hostpci_perm on the old value), so it must be by a named mapping
+// (PVE-0501). It says nothing when no change passes or removes one.
+func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []protocol.Finding {
+	var out []protocol.Finding
+	block := func(code, format string, args ...any) {
+		out = append(out, finding(code, protocol.SeverityBlock, format, args...))
+	}
+	guests := map[string]Guest{}
+	for _, g := range f.Guests {
+		guests[strconv.FormatInt(g.VMID, 10)] = g
+	}
+	for _, c := range changes {
+		for _, r := range c.Requests {
+			if r.Path != setConfig.Path {
+				continue
+			}
+			vm, node := c.IDs["vmid"], c.IDs["node"]
+			// What it replaces or removes: Proxmox checks the old device's mapping too.
+			var touched []string
+			for key := range r.Params {
+				if strings.HasPrefix(key, "hostpci") {
+					touched = append(touched, key)
+				}
+			}
+			if d, ok := r.Params["delete"]; ok {
+				for _, key := range strings.Split(strings.Join(d, ","), ",") {
+					if strings.HasPrefix(key, "hostpci") {
+						touched = append(touched, key)
+					}
+				}
+			}
+			slices.Sort(touched)
+			for _, key := range touched {
+				i, _ := strconv.Atoi(strings.TrimPrefix(key, "hostpci"))
+				old, had := guests[vm].HostPCI[i]
+				if !had {
+					continue
+				}
+				switch p := parsePassthrough(old); {
+				case p.Host != "" || p.Mapping == "" || slices.ContainsFunc(p.Other, func(o string) bool { return strings.HasPrefix(o, "romfile=") }):
+					block("PVE-0501", "VM %s %s %q: only root may replace or remove a device passed by its address or with a ROM file", vm, key, old)
+				case !s.mapping(p.Mapping):
+					block("PVE-0501", "VM %s %s: replacing or removing its device needs Mapping.Use on its mapping %s too, which is not named in "+
+						"[[provider.proxmox.guard.mappings]]", vm, key, p.Mapping)
+				}
+			}
+			for _, key := range slices.Sorted(maps.Keys(r.Params)) {
+				if !strings.HasPrefix(key, "hostpci") {
+					continue
+				}
+				before := len(out)
+				where := fmt.Sprintf("VM %s %s", vm, key)
+				value := strings.Join(r.Params[key], ",")
+				p := parsePassthrough(value)
+				switch {
+				case p.Host != "" || p.Mapping == "" || len(p.Other) > 0:
+					block("PVE-0501", "%s %q: Mamela passes a device only by a resource mapping (mapping=<id>, with pcie, rombar and x-vga)", where, value)
+					continue
+				case !s.mapping(p.Mapping):
+					block("PVE-0501", "%s: mapping %s is not named in [[provider.proxmox.guard.mappings]]: a person names the mappings Mamela may "+
+						"pass through, and runs the bootstrap script again (it grants Mapping.Use on each)", where, p.Mapping)
+					continue
+				}
+				entries, known := f.Mappings[p.Mapping]
+				entry, onNode := entries[node]
+				switch {
+				case !known:
+					block("PVE-0502", "%s: the cluster has no PCI resource mapping %s (or the audit token cannot see it): make it in "+
+						"Datacenter > Resource Mappings", where, p.Mapping)
+					continue
+				case !onNode || len(entry.Paths) == 0:
+					block("PVE-0502", "%s: mapping %s has no device on node %s: add the node's device to it", where, p.Mapping, node)
+					continue
+				}
+				devices := f.PCI[node]
+				var mine []PCIDevice // the mapping's devices on the node (each function of a whole device)
+				for _, path := range entry.Paths {
+					found := false
+					for _, d := range devices {
+						if pciMatches(path, d.ID) {
+							mine, found = append(mine, d), true
+						}
+					}
+					if !found {
+						block("PVE-0503", "%s: device %s of mapping %s is not on node %s (moved, removed, or a bridge)", where, path, p.Mapping, node)
+					}
+				}
+				if len(out) > before {
+					continue
+				}
+				slices.SortFunc(mine, func(a, b PCIDevice) int { return strings.Compare(a.ID, b.ID) })
+				if entry.ID != "" {
+					d := mine[0] // its first function
+					if got := strings.TrimPrefix(d.Vendor, "0x") + ":" + strings.TrimPrefix(d.Device, "0x"); !strings.EqualFold(got, entry.ID) {
+						block("PVE-0503", "%s: device %s on node %s is %s, and mapping %s expects %s: the hardware changed; check it and fix the mapping",
+							where, d.ID, node, got, p.Mapping, entry.ID)
+					}
+				}
+				groups := map[int]bool{}
+				for _, d := range mine {
+					if d.IOMMUGroup < 0 {
+						block("PVE-0504", "%s: device %s has no IOMMU group: the IOMMU of node %s is off (turn on VT-d or AMD-Vi in its firmware, and "+
+							"intel_iommu=on on Intel)", where, d.ID, node)
+						continue
+					}
+					groups[d.IOMMUGroup] = true
+				}
+				slots := map[string]bool{}
+				for _, d := range mine {
+					slots[pciSlot(d.ID)] = true
+				}
+				for _, group := range slices.Sorted(maps.Keys(groups)) {
+					var others []string
+					for _, d := range devices {
+						if d.IOMMUGroup == group && !slots[pciSlot(d.ID)] {
+							others = append(others, fmt.Sprintf("%s (class %s)", d.ID, d.Class))
+						}
+					}
+					if len(others) > 0 {
+						block("PVE-0505", "%s: IOMMU group %d of node %s also has %s: passing mapping %s through would take them from the host too; "+
+							"move the card to another slot, or pass a device whose group is its own", where, group, node, strings.Join(others, ", "), p.Mapping)
+					}
+				}
+				for _, g := range f.Guests {
+					if strconv.FormatInt(g.VMID, 10) == vm || g.Node != node {
+						continue
+					}
+					for _, i := range slices.Sorted(maps.Keys(g.HostPCI)) {
+						if other := f.devicesOf(g.HostPCI[i], node); other.mapping == p.Mapping || overlaps(other.slots, slots) {
+							block("PVE-0506", "%s: guest %d (%s, %s) has it already (hostpci%d %s): Mamela does not pass one device to two guests",
+								where, g.VMID, g.Name, g.Status, i, g.HostPCI[i])
+						}
+					}
+				}
+				if p.PCIe {
+					machine := guests[vm].Machine
+					if m, ok := r.Params["machine"]; ok {
+						machine = strings.Join(m, ",")
+					}
+					if machineType(machine) != MachineQ35 {
+						have := machine
+						if have == "" {
+							have = "none (i440fx)"
+						}
+						block("PVE-0507", "%s: a PCI Express device (pcie=1) needs machine q35, and VM %s's is %s: declare machine q35 with it", where, vm, have)
+					}
+				}
+				if len(out) == before {
+					out = append(out, finding("PVE-0501", protocol.SeverityOK, "%s: mapping %s, device %s on node %s, alone in its IOMMU group, no other guest has it",
+						where, p.Mapping, strings.Join(entry.Paths, ";"), node))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// usedDevices are the devices a guest's hostpciN takes: by a mapping (its id, and its entry's
+// devices on the node), or by address.
+type usedDevices struct {
+	mapping string
+	slots   map[string]bool
+}
+
+// devicesOf reads what a hostpciN value of a guest on a node takes.
+func (f *Facts) devicesOf(value, node string) usedDevices {
+	p := parsePassthrough(value)
+	u := usedDevices{mapping: p.Mapping, slots: map[string]bool{}}
+	paths := strings.Split(p.Host, ";")
+	if p.Mapping != "" {
+		paths = f.Mappings[p.Mapping][node].Paths
+	}
+	for _, path := range paths {
+		if path != "" {
+			u.slots[pciSlot(path)] = true
+		}
+	}
+	return u
+}
+
+// overlaps says whether two sets of devices share one.
+func overlaps(a, b map[string]bool) bool {
+	for k := range a {
+		if b[k] {
+			return true
+		}
+	}
+	return false
 }

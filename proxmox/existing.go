@@ -29,12 +29,18 @@ import (
 //     observed (its digest), appends this provider's marker line to its description and the site's
 //     tag to its tags; what people wrote there stays. Nothing else changes, and it is not
 //     restarted.
-//   - Managing: only the values its declaration gives (cores, memory, start at boot, the size of
-//     its boot disk scsi0, running or stopped). An omitted value is never changed and makes no
-//     difference: its network, its cloud-init drive, its image, its other disks are never read into
-//     its state. Proxmox keeps new cores and memory pending until the VM next starts (unless its
-//     hotplug applies them at once): Mamela does not restart it. The boot disk is grown, never
-//     shrunk.
+//   - Managing: only the values its declaration gives (cores, memory, start at boot, its machine
+//     type, the PCI devices passed through to it by a resource mapping, the size of its boot disk
+//     scsi0, running or stopped): the keys of the table of a VM's configuration (vmconfig.go). An
+//     omitted value is never changed and makes no difference: its network, its cloud-init drive,
+//     its image, its other disks are never read into its state. Proxmox keeps new cores, memory,
+//     machine type and PCI devices pending until the VM next starts (unless its hotplug applies
+//     them at once): Mamela does not restart it, and its observation says what is pending (its
+//     state, and its health: PVE-0601). The boot disk is grown, never shrunk.
+//   - PCI devices: only by a resource mapping of the cluster that the guard's settings name
+//     ([[provider.proxmox.guard.mappings]]); Proxmox lets only root pass a device by its address,
+//     and Mamela never changes or removes one passed so. The declared list is the VM's hostpci0,
+//     hostpci1, ... in its order; one the VM has beyond it is removed ("delete" names only those).
 //   - Its other disks: Mamela grows scsi0 only (the catalog holds resize to disk=scsi0), and no
 //     request it sends names another drive: scsi1 and above (the volumes proxmox-csi attaches and
 //     detaches, vm-<id>-pvc-*), ide2 (cloud-init), virtio, sata. They are not part of what Mamela
@@ -55,21 +61,27 @@ const KindExistingVM protocol.ResourceKind = "ProxmoxExistingVM"
 // Operations of an existing VM (besides those it shares with ProxmoxVM: start-vm, shutdown-vm,
 // grow-vm-disk, shrink-vm-disk, move-vm, adopt-vm, reboot-vm, stop-vm).
 const (
-	OpConfigureVM protocol.Op = "configure-vm" // cores, memory, start at boot (and its tag): never a restart
+	OpConfigureVM protocol.Op = "configure-vm" // the table's keys (and its tag): never a restart
 
 	// Never carried out (the manifest says why); a difference is shown and denied.
 	OpCreateExistingVM protocol.Op = "create-existing-vm"
 	OpOtherDisks       protocol.Op = "change-vm-disks"
+	OpUnmappedDevice   protocol.Op = "change-vm-device-by-address"
 )
 
 // What an existing VM's operations send of its configuration: only what each changes, the keys of
-// the table (vmconfig.go). Never a drive (scsiN, ideN, virtioN, sataN), never "delete".
+// the table (vmconfig.go). Never a drive (scsiN, ideN, virtioN, sataN); "delete" only of a
+// removable key of the table (the catalog's values).
 var setExistingVMConfig = protocol.Call{Method: "PUT", Path: setConfig.Path, Form: existingVMForm()}
 
-// existingVMForm is the form of configure-vm: the table's keys, the tag, and the digest the change
-// is based on.
+// existingVMForm is the form of configure-vm: the table's keys, the tag, what "delete" removes, and
+// the digest the change is based on.
 func existingVMForm() []string {
-	return append(append(vmKeyNames(), "tags"), "digest")
+	form := append(vmKeyNames(), "tags")
+	if len(removableNames()) > 0 {
+		form = append(form, "delete")
+	}
+	return append(form, "digest")
 }
 
 // The marker of an existing VM is one line of its description, appended to what people wrote there:
@@ -103,6 +115,14 @@ type ExistingVMSpec struct {
 	MemoryMib *int64 `json:"memoryMib,omitzero" doc:"its memory in MiB (not managed when omitted; Proxmox applies a change when it next starts)"`
 	DiskGib   *int64 `json:"diskGib,omitzero" doc:"its boot disk scsi0 in GiB, only ever grown (not managed when omitted); no other disk is ever touched"`
 	Onboot    *bool  `json:"onboot,omitzero" doc:"start it when the node boots (not managed when omitted)"`
+	// Machine and Hostpci are keys of the table (vmconfig.go) Proxmox applies when the VM next
+	// starts. Hostpci is the whole list, in an object: none (omitted) manages none of its devices,
+	// and an empty list removes them all (Mamela's generated Pome omits an empty list that is a
+	// field of its own). Machine has no values tag: Emela has no variant Q35 (an upper-case name with a
+	// lower-case letter), which Mamela's generator would make of q35; the Pome's Machine names them,
+	// and existingVMSpec checks it.
+	Machine string       `json:"machine,omitempty" doc:"its machine type, q35 (needed to pass a device as PCI Express) or i440fx (not managed when omitted; Proxmox applies a change when it next starts)"`
+	Hostpci *HostpciList `json:"hostpci,omitzero" doc:"the PCI devices passed through to it (not managed when omitted; Proxmox applies a change when it next starts)"`
 	// Power has no values tag: an enum would repeat ProxmoxLxc's variants (Running, Stopped) in
 	// Proxmox.Kinds, where Emela's variants of one module clash. existingVMSpec checks it.
 	Power string `json:"power,omitempty" doc:"keep it \"running\" or \"stopped\" (not managed when omitted)"`
@@ -135,6 +155,26 @@ func existingVMSpec(v jsontext.Value) (ExistingVMSpec, error) {
 		return s, errors.New("diskGib must be 1 or more")
 	case s.Power != "" && s.Power != "running" && s.Power != "stopped":
 		return s, fmt.Errorf("power %q is not running or stopped", s.Power)
+	case s.Machine != "" && s.Machine != MachineQ35 && s.Machine != MachineI440fx:
+		return s, fmt.Errorf("machine %q is not %s or %s", s.Machine, MachineQ35, MachineI440fx)
+	}
+	if s.Hostpci != nil {
+		devices := s.Hostpci.Devices
+		if len(devices) > maxHostPCI {
+			return s, fmt.Errorf("hostpci has %d devices: Mamela manages at most %d (hostpci0..hostpci%d)", len(devices), maxHostPCI, maxHostPCI-1)
+		}
+		seen := map[string]bool{}
+		for i, d := range devices {
+			switch {
+			case !mappingIDRe.MatchString(d.Mapping):
+				return s, fmt.Errorf("hostpci %d: mapping %q is not the id of a resource mapping (a letter, then letters, digits, _ and -)", i, d.Mapping)
+			case seen[d.Mapping]:
+				return s, fmt.Errorf("hostpci %d: mapping %s is passed through twice", i, d.Mapping)
+			case d.PCIe && s.Machine == MachineI440fx:
+				return s, fmt.Errorf("hostpci %d: a PCI Express device (pcie) needs machine q35, and the declaration says i440fx", i)
+			}
+			seen[d.Mapping] = true
+		}
 	}
 	return s, nil
 }
@@ -165,13 +205,20 @@ type ExistingVMState struct {
 	Sockets   int64 `json:"sockets,omitzero"`
 	MemoryMiB int64 `json:"memoryMiB,omitzero"`
 	// DiskGiB and DiskStorage are its boot disk's (scsi0): 0 and "" when it has none.
-	DiskGiB     int64    `json:"diskGiB,omitzero"`
-	DiskStorage string   `json:"diskStorage,omitempty"`
-	Onboot      bool     `json:"onboot,omitzero"`
-	Running     bool     `json:"running,omitzero"`
-	Pool        string   `json:"pool,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Tagged      bool     `json:"tagged,omitzero"` // it has the declared tag
+	DiskGiB     int64  `json:"diskGiB,omitzero"`
+	DiskStorage string `json:"diskStorage,omitempty"`
+	Onboot      bool   `json:"onboot,omitzero"`
+	// Machine is its machine type as written ("" when it has none); Hostpci its PCI devices
+	// passed through, by key (hostpci0: "mapping=gpu,pcie=1").
+	Machine string            `json:"machine,omitempty"`
+	Hostpci map[string]string `json:"hostpci,omitempty"`
+	// Pending are the keys of the table Proxmox applies when the VM next starts (GET .../pending),
+	// for a VM that is Mamela's: what a restart (reboot-vm) brings.
+	Pending []string `json:"pending,omitempty"`
+	Running bool     `json:"running,omitzero"`
+	Pool    string   `json:"pool,omitempty"`
+	Tags    []string `json:"tags,omitempty"`
+	Tagged  bool     `json:"tagged,omitzero"` // it has the declared tag
 	// Description is, for a VM to adopt only, its description: adopting it appends the marker to it.
 	Description string `json:"description,omitempty"`
 	// Missing is, for a declared VM that is not there to adopt, what is at its VMID.
@@ -186,7 +233,7 @@ type existingVMKind struct{ run *run }
 func (*existingVMKind) Kind() protocol.ResourceKind { return KindExistingVM }
 func (*existingVMKind) IsNode() bool                { return true }
 func (*existingVMKind) Spec() any                   { return ExistingVMSpec{} }
-func (*existingVMKind) Reads() []protocol.Call      { return reads }
+func (*existingVMKind) Reads() []protocol.Call      { return append(slices.Clone(reads), getPending) }
 
 func (*existingVMKind) Doc() string {
 	return "A virtual machine on Proxmox VE that exists already (made by a person, or by a tool that no longer manages it), which\n" +
@@ -212,6 +259,8 @@ func (*existingVMKind) Operations() []protocol.Operation {
 			"a VM Mamela makes is a ProxmoxVM"),
 		kit.Unsupported(OpOtherDisks, "Mamela grows only a VM's boot disk scsi0, and never attaches, detaches or resizes any other disk "+
 			"(scsi1 and above, such as proxmox-csi's volumes, ide2, virtio, sata)"),
+		kit.Unsupported(OpUnmappedDevice, "Proxmox lets only root pass a PCI device by its address, or change or remove one passed so: Mamela "+
+			"passes devices only by a resource mapping of the cluster (hostpci0..hostpci3); map the device and replace it by hand"),
 		kit.ExplicitOp(OpReboot, atGuest("VM.PowerMgmt"), rebootVM),
 		kit.ExplicitOp(OpStop, atGuest("VM.PowerMgmt"), stopVM),
 		kit.AdoptOp(OpAdopt, atGuest("VM.Config.Options"), setMarker),
@@ -237,7 +286,15 @@ func (k *existingVMKind) List(c *kit.Client) ([]kit.Object, error) {
 			return nil, err
 		}
 		if name, ok := parseExistingVMMarker(cfg.Description); ok && !cfg.Template {
-			out = append(out, existingVMObject(g, cfg, name))
+			x := existingVMObject(g, cfg, name)
+			var pending []pendingEntry
+			if err := get(c, getPending, ids(g.Node, vmid), nil, &pending); err != nil {
+				return nil, err
+			}
+			st := x.State.(ExistingVMState)
+			st.Pending = pendingKeys(pending)
+			x.State = st
+			out = append(out, x)
 		}
 	}
 	return out, nil
@@ -250,7 +307,13 @@ func existingVMObject(g resource, cfg vmConfig, name string) kit.Object {
 		memory = 512 // Proxmox's default
 	}
 	st := ExistingVMState{Cores: cfg.Cores, Sockets: cfg.Sockets, MemoryMiB: memory, Onboot: cfg.Onboot, Running: running, Pool: g.Pool,
-		Tags: cfg.Tags}
+		Tags: cfg.Tags, Machine: cfg.Machine}
+	for i, v := range cfg.HostPCI {
+		if st.Hostpci == nil {
+			st.Hostpci = map[string]string{}
+		}
+		st.Hostpci["hostpci"+strconv.Itoa(i)] = v
+	}
 	if !strings.Contains(cfg.SCSI0, "media=cdrom") {
 		st.DiskGiB, st.DiskStorage = cfg.DiskGiB, diskStorage(cfg.SCSI0)
 	}
@@ -457,6 +520,33 @@ func existingVMChanges(r protocol.Resource, s ExistingVMSpec, o protocol.Observe
 		params["onboot"] = []string{boolText(*s.Onboot)}
 		why = append(why, fmt.Sprintf("start at boot %s -> %s", onOff(st.Onboot), onOff(*s.Onboot)))
 	}
+	var later []string // what Proxmox applies when the VM next starts
+	if sized {
+		later = append(later, "cores and memory")
+	}
+	if s.Machine != "" && machineType(st.Machine) != s.Machine {
+		params["machine"] = []string{machineValue(s.Machine)}
+		from := machineType(st.Machine)
+		if from == "" || st.Machine != "" && st.Machine != machineValue(from) {
+			from = fmt.Sprintf("%q", st.Machine)
+		}
+		why, later = append(why, fmt.Sprintf("machine %s -> %s", from, s.Machine)), append(later, "machine type")
+	}
+	if s.Hostpci != nil {
+		set, del, w, blocked := hostpciChanges(s.Hostpci.Devices, st.Hostpci)
+		switch {
+		case blocked != "":
+			unsupported(OpUnmappedDevice, blocked)
+		case len(set) > 0 || len(del) > 0:
+			for k, v := range set {
+				params[k] = []string{v}
+			}
+			if len(del) > 0 {
+				params["delete"] = []string{strings.Join(del, ",")}
+			}
+			why, later = append(why, w...), append(later, "PCI devices")
+		}
+	}
 	if !preview && !st.Tagged {
 		tags := withTag(st.Tags, s.Tag)
 		params["tags"] = []string{strings.Join(tags, ";")}
@@ -465,9 +555,10 @@ func existingVMChanges(r protocol.Resource, s ExistingVMSpec, o protocol.Observe
 	var configure, grow *protocol.Change
 	if len(params) > 0 {
 		params["digest"] = []string{o.Version}
-		if sized && st.Running {
-			why = append(why, "Mamela does not restart it: Proxmox keeps the new cores and memory pending until the VM next starts "+
-				"(unless its hotplug applies them at once); restart it when it suits (mamela act reboot-vm)")
+		if len(later) > 0 && st.Running {
+			why = append(why, fmt.Sprintf("Mamela does not restart it: Proxmox keeps the new %s pending until the VM next starts "+
+				"(unless its hotplug applies them at once), and its observation says so (pending, PVE-0601); restart it when it suits "+
+				"(mamela act reboot-vm)", strings.Join(later, ", ")))
 		}
 		configure = &protocol.Change{Resource: r.ID, Kind: KindExistingVM, Op: OpConfigureVM, IDs: id, Precondition: o.Version, Reasons: why,
 			Requests: []protocol.Approved{req(setExistingVMConfig, params)}}
@@ -541,8 +632,12 @@ func (*existingVMKind) Prepare(op protocol.Op, o protocol.Observed, desired *pro
 		}
 		if op == OpReboot {
 			c.Requests = []protocol.Approved{req(rebootVM, nil)}
-			c.Reasons = []string{fmt.Sprintf("ask the guest of VM %s (%s) to restart (ACPI): what runs in it stops and starts again; "+
-				"pending cores and memory take effect", vmid, o.Name)}
+			pending := "what is pending of its configuration takes effect (none is now)"
+			if len(st.Pending) > 0 {
+				pending = "its pending configuration takes effect: " + strings.Join(st.Pending, ", ")
+			}
+			c.Reasons = []string{fmt.Sprintf("ask the guest of VM %s (%s) to restart (ACPI): what runs in it stops and starts again; %s",
+				vmid, o.Name, pending)}
 		} else {
 			c.Requests = []protocol.Approved{req(stopVM, nil)}
 			c.Reasons = []string{fmt.Sprintf("stop VM %s (%s) at once (as pulling its power: what its guest did not save is lost); "+
@@ -689,6 +784,21 @@ func vmConfigHas(cfg vmConfig, params map[string][]string) bool {
 			ok = boolText(cfg.Onboot) == first(v)
 		case "tags":
 			ok = hasTags(cfg.Tags, v)
+		case "machine":
+			ok = machineType(cfg.Machine) == machineType(first(v))
+		case "delete":
+			ok = true
+			for key := range strings.SplitSeq(first(v), ",") {
+				if i, isPCI := hostpciIndex(key); !isPCI || cfg.HostPCI[i] != "" {
+					ok = false
+				}
+			}
+		default:
+			if i, isPCI := hostpciIndex(k); isPCI {
+				have, want := parsePassthrough(cfg.HostPCI[i]), parsePassthrough(first(v))
+				ok = cfg.HostPCI[i] != "" && have.Host == "" && len(have.Other) == 0 &&
+					have.Mapping == want.Mapping && have.PCIe == want.PCIe && have.ROMBar == want.ROMBar && have.XVGA == want.XVGA
+			}
 		}
 		if !ok {
 			return false

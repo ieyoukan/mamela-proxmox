@@ -309,7 +309,7 @@ target = "wasm"
 
 [dependencies]
 "github.com/ieyoukan/mamela/pome/mamela" = "v0.5.0"
-"github.com/ieyoukan/mamela-proxmox/pome" = "v0.3.3"
+"github.com/ieyoukan/mamela-proxmox/pome" = "v0.4.0"
 
 [replace]
 "github.com/ieyoukan/mamela/pome/mamela" = { path = "` + filepath.Join(repo, "../mamela/pome/mamela") + `" }
@@ -510,6 +510,8 @@ fn main() {
           memory_mib: None,
           disk_gib: None,
           onboot: None,
+          machine: None,
+          hostpci: None,
           power: Some("running"),
         ),
       )

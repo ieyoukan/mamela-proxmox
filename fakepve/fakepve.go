@@ -54,8 +54,51 @@ type VM struct {
 	Stubborn   bool
 	// Drives are a VM's other drives, as its configuration shows them (scsi1: a volume proxmox-csi
 	// attached, ide2: its cloud-init drive): no request the fake takes changes them, and a request
-	// that names a drive (or "delete") is refused.
+	// that names a drive (or deletes anything but a PCI device) is refused.
 	Drives map[string]string
+	// Machine and HostPCI (hostpciN by its number) are a VM's machine type and PCI devices as it
+	// runs with them; Pending what changes of them Proxmox applies when it next starts (key ->
+	// value, "" for a removal): a running VM's changes of them wait there, and a start or a restart
+	// applies them. Its configuration shows them applied (as Proxmox's GET config does).
+	Machine string
+	HostPCI map[int]string
+	Pending map[string]string
+	// MemUsed is the memory a running VM uses now (MiB), as the cluster's resources say (none when
+	// 0).
+	MemUsed int64
+}
+
+// hardware are a VM's machine type and PCI devices with what is pending applied.
+func (v *VM) hardware() (machine string, pci map[string]string) {
+	machine, pci = v.Machine, map[string]string{}
+	for i, d := range v.HostPCI {
+		pci["hostpci"+strconv.Itoa(i)] = d
+	}
+	for k, x := range v.Pending {
+		switch {
+		case k == "machine":
+			machine = x
+		case x == "":
+			delete(pci, k)
+		default:
+			pci[k] = x
+		}
+	}
+	return machine, pci
+}
+
+// applyPending applies what is pending (at a start or a restart).
+func (v *VM) applyPending() {
+	if len(v.Pending) == 0 {
+		return
+	}
+	machine, pci := v.hardware()
+	v.Machine, v.HostPCI, v.Pending = machine, map[int]string{}, nil
+	for k, d := range pci {
+		i, _ := strconv.Atoi(strings.TrimPrefix(k, "hostpci"))
+		v.HostPCI[i] = d
+	}
+	v.Serial++
 }
 
 func (v VM) digest() string {
@@ -80,9 +123,23 @@ type Server struct {
 	MemAvailable, DiskTotal, DiskUsed int64
 	NodeMemAvailable                  map[string]int64
 	ImportStorages                    []string
+	// Mappings are the cluster's PCI resource mappings (id -> its map: "node=pve1,path=0000:01:00,id=10de:1c03"),
+	// and PCI each node's PCI devices (as GET /nodes/{node}/hardware/pci lists them).
+	Mappings map[string][]string
+	PCI      map[string][]PCIDevice
 	// Sent are the requests that change something it received, in order ("PUT /nodes/pve1/qemu/7000/config
 	// cores,digest": the method, the path and the names of the form's parameters).
 	Sent []string
+}
+
+// PCIDevice is a PCI device of a node: its address ("0000:01:00.0"), class ("0x030000"), vendor and
+// device IDs ("0x10de", "0x1c03") and IOMMU group (-1 when the node's IOMMU is off).
+type PCIDevice struct {
+	ID         string `json:"id"`
+	Class      string `json:"class"`
+	Vendor     string `json:"vendor"`
+	Device     string `json:"device"`
+	IOMMUGroup int    `json:"iommugroup"`
 }
 
 // nodes are the cluster's nodes: Node and every node a guest is on, sorted.
@@ -198,6 +255,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			r := map[string]any{"vmid": v.VMID, "name": v.Name, "node": v.Node, "pool": v.Pool, "type": typ,
 				"status": status, "uptime": uptime}
+			if v.Running && v.MemUsed > 0 {
+				r["mem"] = v.MemUsed << 20
+			}
 			if v.Template {
 				r["template"] = 1
 			}
@@ -271,6 +331,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for k, d := range v.Drives {
 				cfg[k] = d
 			}
+			machine, pci := v.hardware()
+			if machine != "" {
+				cfg["machine"] = machine
+			}
+			for k, d := range pci {
+				cfg[k] = d
+			}
 			switch {
 			case v.Net0 != "":
 				cfg["net0"] = v.Net0
@@ -279,6 +346,53 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(w, 200, cfg)
 		}
+	})
+	mux.HandleFunc("GET /nodes/{node}/qemu/{vmid}/pending", func(w http.ResponseWriter, r *http.Request) {
+		if v := vm(w, r); v != nil {
+			out := []map[string]any{{"key": "cores", "value": v.Cores}, {"key": "memory", "value": strconv.FormatInt(v.Memory, 10)}}
+			current := map[string]string{}
+			if v.Machine != "" {
+				current["machine"] = v.Machine
+			}
+			for i, d := range v.HostPCI {
+				current["hostpci"+strconv.Itoa(i)] = d
+			}
+			keys := slices.Collect(maps.Keys(current))
+			for k := range v.Pending {
+				if !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				e := map[string]any{"key": k}
+				if x, ok := current[k]; ok {
+					e["value"] = x
+				}
+				switch x, ok := v.Pending[k]; {
+				case ok && x == "":
+					e["delete"] = 1
+				case ok:
+					e["pending"] = x
+				}
+				out = append(out, e)
+			}
+			reply(w, 200, out)
+		}
+	})
+	mux.HandleFunc("GET /cluster/mapping/pci", func(w http.ResponseWriter, r *http.Request) {
+		out := []map[string]any{}
+		for _, id := range slices.Sorted(maps.Keys(s.Mappings)) {
+			out = append(out, map[string]any{"id": id, "map": s.Mappings[id]})
+		}
+		reply(w, 200, out)
+	})
+	mux.HandleFunc("GET /nodes/{node}/hardware/pci", func(w http.ResponseWriter, r *http.Request) {
+		out := s.PCI[r.PathValue("node")]
+		if out == nil {
+			out = []PCIDevice{}
+		}
+		reply(w, 200, out)
 	})
 	mux.HandleFunc("GET /nodes/{node}/storage/{storage}/content", func(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]any{}
@@ -420,11 +534,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for k := range r.PostForm {
-			switch k {
-			case "digest", "cores", "memory", "tags", "description", "ide2", "onboot":
+			switch {
+			case slices.Contains([]string{"digest", "cores", "memory", "tags", "description", "ide2", "onboot", "machine", "delete"}, k):
+			case isHostPCI(k):
+				// Proxmox lets only root pass a device by its address (check_hostpci_perm).
+				if !strings.HasPrefix(r.PostForm.Get(k), "mapping=") {
+					reply(w, 403, "only root can set '"+k+"' config for non-mapped devices")
+					return
+				}
 			default:
-				reply(w, 400, "the fake takes no parameter "+k+" (a drive, or delete)")
+				reply(w, 400, "the fake takes no parameter "+k+" (a drive)")
 				return
+			}
+		}
+		var del []string
+		if d := r.PostForm.Get("delete"); d != "" {
+			del = strings.Split(d, ",")
+			for _, k := range del {
+				if !isHostPCI(k) {
+					reply(w, 400, "the fake deletes only PCI devices, not "+k)
+					return
+				}
 			}
 		}
 		if _, ok := v.Drives["ide2"]; ok && r.PostForm.Get("ide2") != "" {
@@ -454,6 +584,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			v.IDE2 = d
 		}
+		// The machine type and PCI devices wait for the next start while the VM runs.
+		hw := map[string]string{}
+		for k := range r.PostForm {
+			if k == "machine" || isHostPCI(k) {
+				hw[k] = r.PostForm.Get(k)
+			}
+		}
+		for _, k := range del {
+			hw[k] = ""
+		}
+		if len(hw) > 0 {
+			if v.Pending == nil {
+				v.Pending = map[string]string{}
+			}
+			maps.Copy(v.Pending, hw)
+			if !v.Running {
+				v.applyPending()
+			}
+		}
 		v.Serial++
 		reply(w, 200, nil)
 	})
@@ -464,11 +613,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			v.Running = true
+			v.applyPending()
 			reply(w, 200, upid(v.Node, "qmstart", v.VMID))
 		}
 	})
 	mux.HandleFunc("POST /nodes/{node}/qemu/{vmid}/status/reboot", func(w http.ResponseWriter, r *http.Request) {
 		if v := vm(w, r); v != nil {
+			v.applyPending() // a restart starts it again
 			reply(w, 200, upid(v.Node, "qmreboot", v.VMID))
 		}
 	})
@@ -528,4 +679,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"status": "stopped", "exitstatus": exit})
 	})
 	mux.ServeHTTP(w, r)
+}
+
+// isHostPCI says whether a key is a PCI device's (hostpci0..hostpci15).
+func isHostPCI(k string) bool {
+	n, ok := strings.CutPrefix(k, "hostpci")
+	i, err := strconv.Atoi(n)
+	return ok && err == nil && strconv.Itoa(i) == n && i < 16
 }

@@ -8,7 +8,7 @@ The operating token mamela@pve!lab gets exactly these privileges (from the provi
   VM.Config.CDROM            create-vm, finish-clone
   VM.Config.CPU              create-vm, finish-clone, resize-vm, configure-lxc, configure-vm
   VM.Config.Disk             create-vm, grow-vm-disk, create-template, grow-lxc-rootfs
-  VM.Config.HWType           create-vm, create-template
+  VM.Config.HWType           create-vm, create-template, configure-vm
   VM.Config.Memory           create-vm, finish-clone, resize-vm, configure-lxc, configure-vm
   VM.Config.Network          create-vm, create-template
   VM.Config.Options          create-vm, tag-vm, adopt-vm, create-template, finish-template, configure-lxc, adopt-lxc, configure-vm
@@ -35,6 +35,9 @@ The operating token mamela@pve!lab gets exactly these privileges (from the provi
 
 A pool's privileges reach the VMs in it (/vms/7000..7009). The guard blocks an apply when the token holds
 anything else, or lacks any of these. The audit token mamela-audit@pve!audit gets PVEAuditor (read-only) on /.
+VM.Config.HWType of configure-vm sets an existing VM's machine type and its PCI devices by a resource mapping
+only: the catalog lets Mamela send no other key it covers (vga, scsihw, usb, ...), and Proxmox lets only root pass
+a device by its address.
 A named guest's privileges are on its /vms/<vmid> only: with access "observe", VM.Audit (Mamela sees it and changes nothing);
 with "change", also what adopting and changing it need. A person decides when to give "change": set it in the guest's
 [[provider.proxmox.guard.named]] entry, then run the bootstrap script again. A named guest is never deleted by Mamela

@@ -60,6 +60,13 @@ func TestManifestSaysWhatADeclarationLeadsTo(t *testing.T) {
 		"stop-vm: VM.PowerMgmt@/pool/{pool}",
 		"adopt-vm: VM.Config.Options@/pool/{pool}",
 	})
+	check("a named VM given a GPU", reach(evm, `{"node":"pve3",`+evmSite+`,"vmid":160,"named":true,"machine":"q35",`+
+		`"hostpci":{"devices":[{"mapping":"gpu","pcie":true,"rombar":true,"xVga":false}]}}`), []string{
+		"configure-vm: VM.Config.Options@/vms/{vmid} VM.Config.HWType@/vms/{vmid} Mapping.Use@/mapping/pci/{mapping}",
+		"reboot-vm: VM.PowerMgmt@/vms/{vmid}",
+		"stop-vm: VM.PowerMgmt@/vms/{vmid}",
+		"adopt-vm: VM.Config.Options@/vms/{vmid}",
+	})
 	check("a named VM kept stopped, its memory managed", reach(evm, `{"node":"pve3",`+evmSite+`,"vmid":160,"named":true,"memoryMib":2048,"power":"stopped"}`), []string{
 		"configure-vm: VM.Config.Memory@/vms/{vmid} VM.Config.Options@/vms/{vmid}",
 		"shutdown-vm: VM.PowerMgmt@/vms/{vmid}",
@@ -114,13 +121,16 @@ func TestDiffStaysWithinWhatTheManifestSays(t *testing.T) {
 		site   string
 	}
 	guests := []guest{
-		{KindExistingVM, []string{`"cores":4`, `"memoryMib":4096`, `"diskGib":40`, `"onboot":true`},
+		{KindExistingVM, []string{`"cores":4`, `"memoryMib":4096`, `"diskGib":40`, `"onboot":true`, `"machine":"q35"`,
+			`"hostpci":{"devices":[{"mapping":"gpu","pcie":true,"rombar":true,"xVga":false}]}`},
 			func(r protocol.Resource, o protocol.Observed, running, tagged, preview bool) []protocol.Change {
 				s, err := existingVMSpec(r.Spec)
 				if err != nil {
 					t.Fatalf("%s: %v", r.Spec, err)
 				}
-				st := ExistingVMState{Cores: 2, MemoryMiB: 2048, DiskGiB: 20, DiskStorage: "local-lvm", Running: running, Tagged: tagged, Tags: []string{"k3s"}}
+				// It has a device the declaration does not have (hostpci1): a declared list removes it.
+				st := ExistingVMState{Cores: 2, MemoryMiB: 2048, DiskGiB: 20, DiskStorage: "local-lvm", Running: running, Tagged: tagged, Tags: []string{"k3s"},
+					Hostpci: map[string]string{"hostpci1": "mapping=old"}}
 				if !s.Named {
 					st.Pool = "lab"
 				}

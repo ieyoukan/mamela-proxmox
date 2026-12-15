@@ -45,6 +45,7 @@ var Catalog = map[string][]Privilege{
 	"GET /nodes/{node}/tasks/{upid}/status":          nil, // the caller's own tasks are open to it
 	"GET /nodes/{node}/qemu/{vmid}/config":           {at(AtPool, "read a VM's configuration and marker", "VM.Audit")},
 	"GET /nodes/{node}/qemu/{vmid}/status/current":   {at(AtPool, "read a VM's state", "VM.Audit")},
+	"GET /nodes/{node}/qemu/{vmid}/pending":          {at(AtPool, "read what an existing VM applies when it next starts", "VM.Audit")},
 	"POST /nodes/{node}/qemu":                        {at(AtPool, "create a VM in the pool", "VM.Allocate")},
 	"PUT /nodes/{node}/qemu/{vmid}/config":           nil, // each parameter's (ConfigParams)
 	"PUT /nodes/{node}/qemu/{vmid}/resize":           {at(AtPool, "grow a VM's disk", "VM.Config.Disk"), at(AtDiskStorage, "grow a disk on the disk storage", "Datastore.AllocateSpace")},

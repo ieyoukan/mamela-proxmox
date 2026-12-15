@@ -140,8 +140,24 @@ func (p *Provider) Observe(ctx context.Context, h *sdk.Host, in protocol.Observe
 		if err := k.claim(o, declared[o.ID]); err != nil {
 			return out, fmt.Errorf("%s: %w", o.ID, err)
 		}
+		if in.Health && o.Kind == KindExistingVM {
+			o.Health = existingVMHealth(*o)
+		}
 	}
 	return out, nil
+}
+
+// existingVMHealth is an existing VM's health (ADR 0020 of Mamela), for one that is Mamela's: degraded
+// while Proxmox holds some of its configuration pending until it next starts (PVE-0601), which a
+// restart that a person asks for brings (reboot-vm); none (not reported) otherwise. Mamela decides
+// nothing by it.
+func existingVMHealth(o protocol.Observed) *protocol.Health {
+	var st ExistingVMState
+	if !o.Exists || !o.Owned || decodeState(o, &st) != nil || len(st.Pending) == 0 {
+		return nil
+	}
+	return &protocol.Health{State: protocol.HealthDegraded, Reasons: []protocol.HealthReason{{Code: "PVE-0601",
+		Message: fmt.Sprintf("pending until the VM next starts: %s; restart it when it suits (reboot-vm)", strings.Join(st.Pending, ", "))}}}
 }
 
 // Diff implements sdk.Provider: kit diffs each declaration Mamela may change (what exists and is
