@@ -54,6 +54,11 @@
 ## site's pool and VMIDs (on another node, say) is declared with `named_lxc` once the operator names
 ## it in the guard's settings. An existing VM is declared the same way with `named_vm`.
 ##
+## A PCI device (a GPU) is passed through to an existing VM by a resource mapping of the cluster
+## that the operator made and names in the guard's settings (`[[provider.proxmox.guard.mappings]]`):
+## `ExistingVm(machine: Some(Q35Chipset), hostpci: Some([Proxmox.hostpci_of("gpu")]), ..)`. Proxmox
+## applies it when the VM next starts; Mamela does not restart it (`mamela act reboot-vm` does).
+##
 ## The typed declarations of every kind, generated from the provider's manifest, are in
 ## `Proxmox.Kinds` (src/kinds.emel): they declare anywhere, bound to no site, and `mamela import
 ## terraform` writes the VMs it imports with them. With `import Proxmox.Kinds`, a declaration opens
@@ -126,6 +131,30 @@ pub type Lxc(
   power: Option[Power],
 )
 
+## Manage capacity, startup and power together. Each value must be explicit.
+## Use this after checking the current sizes. Storage can only grow.
+pub fn managed_lxc(
+  name: String,
+  vmid: Int,
+  cores: Int,
+  memory_mib: Int,
+  swap_mib: Int,
+  rootfs_gib: Int,
+  onboot: Bool,
+  power: Power,
+) -> Lxc {
+  Lxc(
+    name:,
+    vmid:,
+    cores: Some(cores),
+    memory_mib: Some(memory_mib),
+    swap_mib: Some(swap_mib),
+    rootfs_gib: Some(rootfs_gib),
+    onboot: Some(onboot),
+    power: Some(power),
+  )
+}
+
 ## The container `name` with VMID `vmid`, none of whose values Mamela manages.
 pub fn lxc_of(name: String, vmid: Int) -> Lxc {
   Lxc(
@@ -140,6 +169,29 @@ pub fn lxc_of(name: String, vmid: Int) -> Lxc {
   )
 }
 
+## A VM's machine type (its chipset): `Q35Chipset` (q35: PCI Express, what a device passed as PCI
+## Express needs) or `I440fxChipset` (i440fx: Proxmox's default).
+pub enum Machine {
+  Q35Chipset
+  I440fxChipset
+}
+
+## A PCI device passed through to a VM, by a resource mapping of the cluster (Datacenter > Resource
+## Mappings > PCI Devices) that the operator names in the guard's settings
+## (`[[provider.proxmox.guard.mappings]]`): Proxmox lets only root pass a device by its address.
+## `pcie` passes it as PCI Express (the VM's machine must be `Q35Chipset`), `rombar` maps its ROM
+## into the guest (Proxmox's default), `x_vga` makes it the VM's primary display. The guard passes
+## it only when its node can give it alone: its IOMMU on, its IOMMU group its own, no other guest
+## having it.
+pub type Hostpci(mapping: String, pcie: Bool, rombar: Bool, x_vga: Bool)
+
+## The device of the resource mapping `mapping` as a GPU for computing (CUDA) is passed: PCI
+## Express, with its ROM, not the VM's display. Change it with
+## `Hostpci(x_vga: True, ..Proxmox.hostpci_of("gpu"))`.
+pub fn hostpci_of(mapping: String) -> Hostpci {
+  Hostpci(mapping:, pcie: True, rombar: True, x_vga: False)
+}
+
 ## A VM that exists already, made by a person or by a tool that no longer manages it (Terraform,
 ## say): Mamela adopts it by its `vmid` where it is (see `named_vm`) and then manages only the
 ## values that are given (`Some`); one that is `None` is never changed, nor shown as a difference.
@@ -147,8 +199,11 @@ pub fn lxc_of(name: String, vmid: Int) -> Lxc {
 ## restarting it: Proxmox applies them when it next starts. `disk_gib` is its boot disk scsi0 in
 ## GiB, only ever grown; no other disk is ever touched or compared (proxmox-csi's volumes, its
 ## cloud-init drive). `onboot` is whether it starts when the node boots, `power` whether it is kept
-## running or stopped. `existing_vm_of` makes one that manages nothing, to change with
-## `ExistingVm(cores: Some(4), ..Proxmox.existing_vm_of("k3s-a", 160))`.
+## running or stopped. `machine` is its machine type, and `hostpci` the PCI devices passed through
+## to it, the whole list in order (hostpci0, hostpci1, ...; at most 4): one it has beyond the list
+## is removed, and `Some([])` removes them all. Proxmox applies both when it next starts, and its
+## observation says what is pending until then. `existing_vm_of` makes one that manages nothing, to
+## change with `ExistingVm(cores: Some(4), ..Proxmox.existing_vm_of("k3s-a", 160))`.
 pub type ExistingVm(
   name: String,
   vmid: Int,
@@ -156,8 +211,34 @@ pub type ExistingVm(
   memory_mib: Option[Int],
   disk_gib: Option[Int],
   onboot: Option[Bool],
+  machine: Option[Machine],
+  hostpci: Option[List[Hostpci]],
   power: Option[Power],
 )
+
+## Manage capacity, startup and power together. Each value must be explicit.
+## Use this after checking the current sizes. Storage can only grow.
+pub fn managed_vm(
+  name: String,
+  vmid: Int,
+  cores: Int,
+  memory_mib: Int,
+  disk_gib: Int,
+  onboot: Bool,
+  power: Power,
+) -> ExistingVm {
+  ExistingVm(
+    name:,
+    vmid:,
+    cores: Some(cores),
+    memory_mib: Some(memory_mib),
+    disk_gib: Some(disk_gib),
+    onboot: Some(onboot),
+    machine: None,
+    hostpci: None,
+    power: Some(power),
+  )
+}
 
 ## The existing VM `name` with VMID `vmid`, none of whose values Mamela manages.
 pub fn existing_vm_of(name: String, vmid: Int) -> ExistingVm {
@@ -168,6 +249,8 @@ pub fn existing_vm_of(name: String, vmid: Int) -> ExistingVm {
     memory_mib: None,
     disk_gib: None,
     onboot: None,
+    machine: None,
+    hostpci: None,
     power: None,
   )
 }
@@ -418,7 +501,12 @@ fn declare_lxc(
   Kinds.proxmox_lxc_node(declared)
 }
 
-fn declare_existing_vm(p: use Mamela.Provided, site: Site, node: String, vm: ExistingVm) -> Mamela.Node {
+fn declare_existing_vm(
+  p: use Mamela.Provided,
+  site: Site,
+  node: String,
+  vm: ExistingVm,
+) -> Mamela.Node {
   declared = Kinds.declare_proxmox_existing_vm(
     p,
     ProxmoxExistingVm(
@@ -434,6 +522,15 @@ fn declare_existing_vm(p: use Mamela.Provided, site: Site, node: String, vm: Exi
       memory_mib: vm.memory_mib,
       disk_gib: vm.disk_gib,
       onboot: vm.onboot,
+      machine: vm.machine match {
+        Some(Q35Chipset)    -> Some("q35")
+        Some(I440fxChipset) -> Some("i440fx")
+        None                -> None
+      },
+      hostpci: vm.hostpci match {
+        Some(devices) -> Some(Kinds.HostpciList(devices: devices.map(|d| hostpci_kind(d))))
+        None          -> None
+      },
       power: vm.power match {
         Some(Running) -> Some("running")
         Some(Stopped) -> Some("stopped")
@@ -442,4 +539,8 @@ fn declare_existing_vm(p: use Mamela.Provided, site: Site, node: String, vm: Exi
     ),
   )
   Kinds.proxmox_existing_vm_node(declared)
+}
+
+fn hostpci_kind(d: Hostpci) -> Kinds.Hostpci {
+  Kinds.Hostpci(mapping: d.mapping, pcie: d.pcie, rombar: d.rombar, x_vga: d.x_vga)
 }

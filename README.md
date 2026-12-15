@@ -79,8 +79,9 @@ Proxmox のクラスタには、Mamela と関係のないゲストが動いて�
 | `PVE-0101`・`0102` | 前 | 操作用の Token の権限が、このプロバイダーに要る権限とちょうど同じこと（多すぎも少なすぎも止める） |
 | `PVE-0201`〜`0203` | 前 | 変更の後に残るメモリとストレージの余裕（コンテナのメモリの増加と起動、`disk_storage` にあるルートファイルシステムの拡大も数える。名指ししたゲストの変更は、そのゲストのノードで数える）、イメージを置けるストレージ |
 | `PVE-0301`〜`0303` | 前 | pool と VMID の範囲に他人のゲストがないこと、名指ししたゲストが pool に入っていないこと、ゲストの数（境界の中のコンテナと名指ししたゲストも `max_vms` に数える） |
-| `PVE-0304` | 前 | 各変更が、運用者の決めた境界（ノード、範囲、pool、ストレージ、ブリッジ、タグ、名指ししたゲスト）の中にあること。コンテナの変更は、変えるゲストが pool の中のコンテナ（または名指しした場所にある、名指ししたコンテナ）で、ルートファイルシステムが `disk_storage` にあり、タグを残すこと。既存の VM の変更は、変えるゲストが VM で、cores・memory・onboot・タグ・説明（マーカーの行があること）・digest のほかは設定せず、大きくするディスクが `disk_storage` にある scsi0 だけであること（ほかのディスクの付け外し・`delete` は止める）。名指ししたゲストの変更は、`access = "change"` のときだけ（削除はいつも止める）。宣言が何を書いても、ここで止まる |
+| `PVE-0304` | 前 | 各変更が、運用者の決めた境界（ノード、範囲、pool、ストレージ、ブリッジ、タグ、名指ししたゲスト）の中にあること。コンテナの変更は、変えるゲストが pool の中のコンテナ（または名指しした場所にある、名指ししたコンテナ）で、ルートファイルシステムが `disk_storage` にあり、タグを残すこと。既存の VM の変更は、変えるゲストが VM で、設定のキーの表（cores・memory・onboot・machine・hostpci0〜3）・タグ・説明（マーカーの行があること）・digest のほかは設定せず、`delete` は hostpci0〜3 だけで、大きくするディスクが `disk_storage` にある scsi0 だけであること（ほかのディスクの付け外しは止める）。名指ししたゲストの変更は、`access = "change"` のときだけ（削除はいつも止める）。宣言が何を書いても、ここで止まる |
 | `PVE-0305` | 前 | 名指ししたゲストが、名指ししたとおりの場所にあること（同じ VMID、種類、ノード）。違えば境界の外として扱い、`access = "change"` なら apply を止める（`observe` なら警告） |
+| `PVE-0501`〜`0507` | 前 | VM に渡す PCI デバイス（hostpciN）が、設定で名指ししたマッピングによること（アドレス指定・ROM ファイルは止める。付け替え・外すデバイスのマッピングも）、マッピングがあってその VM のノードの項目があること、デバイスがそのノードにあって ID が合うこと、IOMMU が有効なこと、IOMMU グループにほかのデバイスがないこと（同じデバイスのほかの機能はよい）、ほかのゲストが同じマッピング・デバイスを使っていないこと（止まっているものも）、`pcie=1` なら machine が q35 なこと。デバイスを渡す VM のメモリは全量で数える（PVE-0201）。「[PCI デバイスを渡す](#pci-デバイスを渡すパススルー)」 |
 | `PVE-0400`〜`0405` | 後 | 境界の外のゲストが、消えず、止まらず、設定も変わらず、再起動もしていないこと |
 | `PVE-0406` | 後 | 名指ししたゲスト（ほかのノードのものも）が、消えず、名指ししたとおりの場所（ノード、種類）にあり、その apply の変更（起動・停止・再起動）によらずに止まったり再起動したりしていないこと。設定の変化（proxmox-csi のボリュームの付け外しなど）は見ない |
 
@@ -293,12 +294,12 @@ guard と plan が拒むもの（何も送りません）:
 
 `mamela provider script <pome-dir> proxmox permissions` は、名指ししたゲストの権限と、それが要る操作も示します。
 
-### `mamela check` が挙げるもの（0.3.3、Mamela の ADR 0021）
+### `mamela check` が挙げるもの（0.3.3 から、Mamela の ADR 0021）
 
 マニフェストが、宣言から至る操作と権限の場所を、データで言います。`mamela check`・`mamela check --diff`・`mamela.caps` は、それに従って資源ごとに挙げます（それを読まない古い Mamela は、今までどおりすべてを pool で挙げます）。
 
 - **名指ししたゲスト（`named`）:** 権限の場所は、そのゲストの `/vms/<vmid>` です（pool ではない。bootstrap が ACL を付ける場所と同じ）。
-- **管理する値だけ:** `ProxmoxExistingVM` と `ProxmoxLXC` の `grow-vm-disk`・`grow-lxc-rootfs` は `diskGib`・`rootfsGib` を書いたときだけ、`start-*` は `power` が `running`、`shutdown-*` は `stopped` のときだけ挙がります。`configure-*` は、何も管理しないゲストにも残ります（人が外したタグを戻すため。`VM.Config.Options` だけ）。`VM.Config.CPU` は `cores`、`VM.Config.Memory` は `memoryMib`（コンテナは `swapMib` も）を書いたときだけです。
+- **管理する値だけ:** `ProxmoxExistingVM` と `ProxmoxLXC` の `grow-vm-disk`・`grow-lxc-rootfs` は `diskGib`・`rootfsGib` を書いたときだけ、`start-*` は `power` が `running`、`shutdown-*` は `stopped` のときだけ挙がります。`configure-*` は、何も管理しないゲストにも残ります（人が外したタグを戻すため。`VM.Config.Options` だけ）。`VM.Config.CPU` は `cores`、`VM.Config.Memory` は `memoryMib`（コンテナは `swapMib` も）、`VM.Config.HWType` は `machine` か `hostpci`、`Mapping.Use`（`/mapping/pci/{mapping}`）は `hostpci` を書いたときだけです（0.4.0）。`Mapping.Use` の場所は、guard の設定が名指しするマッピングごとの `/mapping/pci/<id>` です（bootstrap が ACL を付ける場所。Mamela の表示は `{mapping}` のまま）。
 - **名指ししたコンテナの `delete-lxc`:** 挙がりません（Mamela は消しません）。
 
 Mamela は、宣言から至りえない操作を、diff が返しても断り（MAM-PRV-0003）、`mamela act` で頼まれても行いません（MAM-PRV-0005）。
@@ -308,8 +309,8 @@ Mamela は、宣言から至りえない操作を、diff が返しても断り�
 本番のクラスタには、人が作った VM や、Terraform で作ったがもう Terraform で管理していない VM があります（別のノードにある、pool に入っていない、VMID が範囲の外）。これを、作り直さず、移さず、再起動もせずに、その場所のまま Mamela で見て、引き継げます。種類は `ProxmoxExistingVM` です（Mamela が作る `ProxmoxVM` とは別。イメージもネットワークも宣言しません）。名指しのしかた、権限の 2 段階、`/vms/<vmid>` にだけ付く ACL は、コンテナと同じです（上の「[境界の外のコンテナを名指しで引き継ぐ](#境界の外のコンテナを名指しで引き継ぐ)」）。
 
 - **名指し:** guard の設定に `type = "qemu"` で書きます。ノードは、guard の `node` でなくても、クラスタのどのノードでもかまいません。名指ししない VM は、今までどおり読むだけです（`Foreign`）。pool と VMID の範囲の中の VM は、名指しせずに宣言できます。
-- **管理する値は書いたものだけ:** `cores`（ソケットあたり）、`memory_mib`、`disk_gib`（ブートディスク scsi0。大きくするだけ）、`onboot`、`power`。どれも任意です。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
-- **再起動しない:** `cores` と `memory_mib` は設定に書くだけで、動いている VM は再起動しません。Proxmox が次の起動で効かせます（plan の理由にもそう出ます）。再起動は、人の明示操作（`reboot-vm`、`stop-vm`）だけです。
+- **管理する値は書いたものだけ:** `cores`（ソケットあたり）、`memory_mib`、`disk_gib`（ブートディスク scsi0。大きくするだけ）、`onboot`、`machine`（`Q35Chipset`・`I440fxChipset`）、`hostpci`（PCI デバイス。「[PCI デバイスを渡す](#pci-デバイスを渡すパススルー)」）、`power`。どれも任意です。書かない値（`None`）は、Mamela が変えることも、差分として示すこともありません。
+- **再起動しない:** `cores`・`memory_mib`・`machine`・`hostpci` は設定に書くだけで、動いている VM は再起動しません。Proxmox が保留（pending）にして、次の起動で効かせます（plan の理由にもそう出ます）。保留のあいだ、観測の状態の `pending` に保留のキーが、健全性（Mamela の ADR 0020）に `degraded`（PVE-0601）が出ます。再起動は、人の明示操作（`reboot-vm`、`stop-vm`）だけです。`reboot-vm` の理由に、効く保留のキーが出ます。
 - **作らない・作り直さない・移さない・消さない:** VM がなくなっても作り直しません（`create-existing-vm`）。別のノード・pool への移動はしません（`move-vm`）。宣言から外しても消しません。この種類には、VM を消す操作がありません（Mamela の ADR 0013 の「消す操作のない種類」）。名指しした VM の Token にも `VM.Allocate` は付けません。
 - **引き継ぎ（`adopt-vm`）:** 送る要求は 1 つだけです。説明の最後にマーカーの行（`Managed by Mamela (proxmox provider): VM <name>. Do not edit this line.`）を、タグに guard の `tag` を足します。今ある説明とタグは残します。観測したときの設定の digest を付けて送るので、その後に VM が変わっていれば（ディスクの付け外しを含む）、Proxmox が拒み、何も変わりません。もう一度観測して準備し直します。再起動はしません。
 
@@ -318,7 +319,7 @@ Mamela は、宣言から至りえない操作を、diff が返しても断り�
 k3s の VM には、proxmox-csi が Kubernetes の PersistentVolume を、いつでもディスクとして付け外しします（scsi1 以降の `vm-<id>-pvc-*`）。cloud-init のドライブ（ide2）もあります。Mamela は、これに触れず、数えません。
 
 - **触れるディスクは scsi0 だけ:** 大きくするのは scsi0 だけで、`disk_storage` にあるときだけです。カタログが resize の `disk` を `scsi0` に限り、guard も scsi0 以外の resize を止めます（PVE-0304）。scsi0 のない VM に `disk_gib` を書くと、plan に `change-vm-disks`（しない）と出ます。
-- **ほかのディスクを付けず、外さず、変えない:** 設定の変更で送る値は cores・memory・onboot・タグ・説明・digest だけです。カタログがこの組み合わせしか許さず、guard もドライブ（scsi・ide・virtio・sata など）と `delete` を止めます。
+- **ほかのディスクを付けず、外さず、変えない:** 設定の変更で送る値は、設定のキーの表（cores・memory・onboot・machine・hostpci0〜3）・タグ・説明・digest と、PCI デバイスを外す `delete` だけです。カタログがこの組み合わせしか許さず（`delete` の値は hostpci0〜3 の組み合わせだけ）、guard もドライブ（scsi・ide・virtio・sata など）と、hostpci0〜3 のほかの `delete` を止めます。
 - **差分にしない:** 観測する状態に、scsi0 のほかのディスク・ネットワーク・cloud-init を入れません。ボリュームが付いても外れても、差分も drift も出ません。
 - **observe と apply の間に付け外しがあったら:** 設定の digest が変わるので、Proxmox がその変更を拒みます（何も変わりません）。次の plan が、新しい digest でもう一度作ります。
 - **guard の後の検査:** 名指しした VM の設定の変化は見ません（ボリュームの付け外しで変わるため）。消えたこと、移ったこと、apply の変更によらない停止・再起動は止めます（PVE-0406）。
@@ -330,7 +331,7 @@ k3s の VM には、proxmox-csi が Kubernetes の PersistentVolume を、いつ
 | 段 | ロール | 権限 |
 |---|---|---|
 | `access = "observe"` | `MamelaLabNamedVMObserve` | `VM.Audit` だけ。見て、plan で引き継ぐ対象と変わること（プレビュー）を示す。何も変えない（引き継ぎも PVE-0304 が止める） |
-| `access = "change"` | `MamelaLabNamedVMChange` | `VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`。`VM.Config.Disk` は scsi0 を大きくするためだけ（Proxmox はこれでほかのディスクも変えられるので、カタログと guard が scsi0 に限る）。`VM.Allocate`（削除）は付けない |
+| `access = "change"` | `MamelaLabNamedVMChange` | `VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.HWType`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`。`VM.Config.Disk` は scsi0 を大きくするためだけ（Proxmox はこれでほかのディスクも変えられるので、カタログと guard が scsi0 に限る）。`VM.Config.HWType` は machine と、マッピングによる PCI デバイスのためだけ（Proxmox はこれで vga・scsihw なども変えられるので、カタログがそれを送らせない）。`VM.Allocate`（削除）は付けない |
 
 ディスクを大きくするには、`disk_storage` の `Datastore.AllocateSpace` も要ります（境界の中の VM と同じ、もう付いている権限）。
 
@@ -343,6 +344,15 @@ vmid = 160             # VMID（範囲の外であること）
 type = "qemu"          # VM
 access = "observe"     # 段 1: 見るだけ。引き継ぐと決めたら change にして bootstrap をもう一度
 ```
+
+既存の VM の容量と起動方針をまとめて管理する場合は、`Proxmox.managed_vm` で全項目を指定します。
+たとえば `px.named_vm("pve3", Proxmox.managed_vm("web", 160, 4, 4096, 32, False, Proxmox.Running))`
+はソケットあたり 4 コア、4096 MiB、起動ディスク 32 GiB、自動起動なし、稼働を宣言します。
+machine と PCI はこの関数では管理しません。既存の LXC には
+`Proxmox.managed_lxc("web", 160, 1, 512, 0, 8, True, Proxmox.Running)` を使えます。
+メモリの次は swap（MiB）、rootfs（GiB）です。縮小はできません。
+最初は観測と同じ値を入れ、plan で差分を確認してください。引き継ぎ前の観測や部分管理には引き続き
+`existing_vm_of` と `lxc_of` が使えます。
 
 宣言（`Proxmox.site` が開く `named_vm(node, vm)`。`Proxmox.NamedVms`）。`use Proxmox.Vms`・`Proxmox.Lxcs`・`Proxmox.NamedLxcs` だけを受け取ったレシピは、名指しした VM を宣言できません（コンパイルで止まる）。
 
@@ -375,9 +385,64 @@ guard と plan が拒むもの（何も送りません）:
 | 名指しした VM が別のノードに移った（migrate）、コンテナだった、なくなった | 境界の外になる。plan は `create-existing-vm`（しない）として、どこにあるかを示す。`change` なら PVE-0305 がすべての apply を止める | 設定と宣言の `node` を今のノードにする、または名指しを外す |
 | Mamela が作った VM（`ProxmoxVM` のマーカー）、テンプレート | 引き継がない | `ProxmoxVM` として宣言する |
 | 準備のあとで設定が変わった（ディスクの付け外しなど） | Proxmox が digest で拒む。何も変わらない | もう一度観測して準備し直す |
-| scsi0 のほかのディスク、`delete`、ネットワーク・cloud-init の変更 | Mamela は送らない。カタログと PVE-0304 も止める | 人が手で |
+| scsi0 のほかのディスク、hostpci0〜3 のほかの `delete`、ネットワーク・cloud-init の変更 | Mamela は送らない。カタログと PVE-0304 も止める | 人が手で |
 | ディスクを小さくする | `shrink-vm-disk`（しない） | 宣言を今の大きさ以上にする |
 | 名指しした VM を消す | 操作がない。`delete-vm` も PVE-0304 が止め、Token に `VM.Allocate` もない | 人が手で（バックアップ、宣言と名指しを外して bootstrap、`qm destroy <vmid>`） |
+
+## PCI デバイスを渡す（パススルー）
+
+既存の VM（`ProxmoxExistingVM`。名指しした VM も、pool の中の VM も）に、GPU などの PCI デバイスを渡せます（CUDA の計算用の GPU など）。渡し方は、クラスタのリソースマッピング（Datacenter > Resource Mappings > PCI Devices）によるものだけです。Proxmox は、root でない Token にアドレス指定（`host=`）を許さないためです。
+
+- **マッピングは人が作る:** マッピングはホストのデバイスをノードごとに名指しするので、root が作ります。Mamela は作らず、変えず、消しません。Mamela が使ってよいマッピングを、guard の設定に 1 つずつ書きます（`[[provider.proxmox.guard.mappings]]`）。bootstrap は、そのマッピングの `/mapping/pci/<id>` にだけ `Mapping.Use` を付けます（ロール `MamelaLabMapping`）。
+- **宣言:** `hostpci` は渡すデバイスの全部の並び（hostpci0、hostpci1、… の順。4 つまで）です。並びにないデバイス（hostpci0〜3）は外し、`Some([])` ですべて外します。`None`（書かない）なら、デバイスは管理しません。`Proxmox.hostpci_of("gpu")` は、計算用の GPU の渡し方（PCI Express、ROM あり、画面にしない）です。PCI Express で渡すには `machine: Some(Q35Chipset)` も書きます。
+- **次の起動で効く:** Proxmox は、動いている VM の machine と PCI デバイスの変更を保留にします。Mamela は再起動しません（上の「再起動しない」）。保留は観測の `pending` と健全性（PVE-0601）に出ます。人が `reboot-vm` で効かせます。
+- **guard:** 渡す前に、マッピングが設定で名指ししたものであること、そのノードにデバイスがあって ID が合うこと、IOMMU が有効で、IOMMU グループにほかのデバイスがないこと、ほかのゲストが使っていないこと、PCI Express なら q35 であることを確かめます（PVE-0501〜0507）。デバイスを渡す VM のメモリは、次の起動ですべて固定されるので、全量で数えます（PVE-0201）。監査用 Token（PVEAuditor）が、マッピング（`GET /cluster/mapping/pci`、対象ノードに 1 件のみ）、ノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`）、対象ノードで停止していない VM の現在と次回起動時の設定（`GET /nodes/{node}/qemu/{vmid}/pending`）を読みます。読むのは、設定がマッピングを名指ししているときだけです。
+- **触れないもの:** アドレスで渡したデバイス・ROM ファイル付きのデバイスは、変えず、外しません（root にしかできない）。hostpci4 以降のある VM のデバイスも変えません。plan に `change-vm-device-by-address`（しない）と出ます。
+
+設定（値は例です）:
+
+```toml
+[[provider.proxmox.guard.mappings]]
+id = "gpu"             # Datacenter > Resource Mappings の PCI のマッピングの ID
+```
+
+宣言:
+
+```emela
+import Proxmox.{ExistingVm, Q35Chipset}
+
+fn gpu_worker(px: use Proxmox.NamedVms) -> Mamela.Node {
+  px.named_vm(
+    "pve3",
+    ExistingVm(machine: Some(Q35Chipset), hostpci: Some([Proxmox.hostpci_of("gpu")]), ..Proxmox.existing_vm_of("gpu-worker", 170)),
+  )
+}
+```
+
+型付きの宣言（`Proxmox.Kinds` の `proxmox_existing_vm`）では、`machine` は文字列 `"q35"`・`"i440fx"`、`hostpci` は `Some(HostpciList(devices: [...]))` です。
+
+手順:
+
+```sh
+# 1. root がマッピングを作る（Datacenter > Resource Mappings > PCI Devices > Add）
+# 2. guard の設定に [[provider.proxmox.guard.mappings]] を書き、bootstrap を root でもう一度
+mamela provider script <pome-dir> proxmox bootstrap > bootstrap.sh   # 中身を読んでから root で実行
+mamela guard <pome-dir>                                             # PVE-0101・0102: Mapping.Use がちょうど付いたか
+mamela plan <pome-dir>                                              # configure-vm（machine、hostpci0）と PVE-05xx
+mamela apply <pome-dir>
+mamela act --confirm gpu-worker reboot-vm "ProxmoxExistingVM gpu-worker" <pome-dir>   # 都合のよいときに効かせる
+```
+
+| 場合 | どうなるか | 直し方 |
+|---|---|---|
+| 設定で名指ししていないマッピング | PVE-0501 が止める（Token にも `Mapping.Use` がない） | 名指しして bootstrap を実行し直す |
+| マッピングがない、VM のノードの項目がない | PVE-0502 が止める | マッピングにそのノードのデバイスを足す |
+| デバイスがない、ID が違う（カードを差し替えた） | PVE-0503 が止める | 確かめて、マッピングを直す |
+| IOMMU が無効 | PVE-0504 が止める | ファームウェアで VT-d・AMD-Vi を有効にする（Intel は `intel_iommu=on` も） |
+| IOMMU グループにほかのデバイスがある | PVE-0505 が止める（渡すとホストから一緒に取り上げてしまう） | カードを別のスロットに差す |
+| ほかのゲストが同じマッピング・デバイスを使っている | PVE-0506 が止める（止まっているゲストでも） | ほかのゲストから外す |
+| `pcie=1` で machine が i440fx | 宣言を拒む（`machine: Some(I440fxChipset)` と書いたとき）か、PVE-0507 が止める | `machine: Some(Q35Chipset)` を書く |
+| アドレス指定・ROM ファイル付きのデバイスがある、hostpci4 以降がある | `change-vm-device-by-address`（しない） | マッピングにして、人が手で置き換える |
 
 ## Terraform からの乗り換え（Mamela の ADR 0009）
 
@@ -428,10 +493,10 @@ mamela import terraform --state /tmp/state.json --providers mamela.providers.tom
 
 ## 使い方
 
-宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で既存の VM の `named_vm` を足し、0.3.2 でメモリを使わない変更を空きメモリの下限で止めないようにし、0.3.3 で、宣言が至りうる操作と、名指しした guest の権限の場所（`/vms/<vmid>`）をマニフェストに書きました。Mamela の ADR 0021）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。
+宣言の Pome に足します。0.3.x は、Mamela の Pome 0.5.0 と Emela 0.29.0 の、capability で書く宣言（Mamela の ADR 0017）のための版です（0.3.1 で既存の VM の `named_vm` を足し、0.3.2 でメモリを使わない変更を空きメモリの下限で止めないようにし、0.3.3 で、宣言が至りうる操作と、名指しした guest の権限の場所（`/vms/<vmid>`）をマニフェストに書きました。Mamela の ADR 0021）。`Mamela.Graph` を `|>` でつなぐ宣言は、0.2.x を使います。0.4.0 で、既存の VM の設定のキーを 1 つの表にし、machine と、マッピングによる PCI デバイス（`hostpci`）、次の起動で効く保留（pending）の観測を足しました（`ExistingVm` に `machine`・`hostpci` が増えたので、`..Proxmox.existing_vm_of(...)` を使わずにすべての値を書いた宣言は、直す必要があります）。
 
 ```bash
-emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.3.3
+emela pome add github.com/ieyoukan/mamela-proxmox/pome@v0.4.0
 ```
 
 Mamela が依存から見つけて、隔離して動かします。プログラムは Pome.lock と sumdb で固定され、`mamela-provider.toml` の sha256 で確かめられます。
@@ -527,6 +592,10 @@ max_storage_used_percent = 85
 # vmid = 150
 # type = "lxc"           # コンテナ。VM なら "qemu"
 # access = "observe"     # observe（VM.Audit だけ）か change（引き継ぎと変更の権限も）
+#
+# 既存の VM に渡してよい PCI のリソースマッピング（任意。「PCI デバイスを渡す」）。1 つにつき 1 つ書く
+# [[provider.proxmox.guard.mappings]]
+# id = "gpu"
 ```
 
 ### 準備と片付け（root で実行するスクリプト）
@@ -580,6 +649,7 @@ go test ./...    # 適合試験（偽の Proxmox で）、guard、取り込み�
   - 引き継いだコンテナを消すこと（動いていれば止めてから。止まらなければ消さない）。中断と再試行（なくなっていれば済み）、名指ししたもの・マーカーのないもの・別の名前のもの・境界の外・VM の VMID・保護・ロック・digest の変化を拒むこと、guard の前後（`proxmox/delete_lxc_test.go`）
   - 名指ししたコンテナ（別のノード、pool の外）を、その場所のまま引き継いで変えること。名指ししていないもの・`observe` の段・移されたもの・種類の違うものを拒み、guard の後の検査が隣のゲストの変化を見つけること。bootstrap の出力（`proxmox/testdata`、`go test ./proxmox -run TestNamedScripts -update` で書き直す）
   - 名指しした既存の VM（別のノード、pool の外、proxmox-csi のボリュームと cloud-init のドライブ付き）を、その場所のまま引き継ぎ、再起動せずに変えること。名指ししていないもの・`observe` の段・古い digest の引き継ぎ・observe と apply の間のディスクの付け外し・scsi0 のほかのディスク・削除を拒み、宣言から外しても消さないこと、guard の後の PVE-0406（`proxmox/named_vm_test.go`）
+  - 既存の VM の設定のキーの表（フォーム・権限・`delete` の値・guard の一覧が表から作られること）、マッピングによる PCI デバイスの付け外しと、保留（pending）・健全性（PVE-0601）・`reboot-vm` で効くこと、IOMMU が無効・グループの共有・使用中・q35 でない・名指ししていないマッピングを guard が止めること、アドレス指定のデバイスを変えないこと（`proxmox/hardware_test.go`）
 - **観測の互換性:** 稼働中の Control Plane の記録は、観測した IDs で VM を保証します。`TestObservedIDsKeepTheirShape` が、IDs の形（宣言した VM は node・vmid・storage、それ以外は node・vmid）を固定します。コンテナの IDs（node・vmid。引き継ぐ前も後も同じ）は `TestLXCObservedIDsKeepTheirShape` が固定します。
 - **公開の方法:** このリポジトリのタグ（`pome/vX.Y.Z`）を push します。Pome の公開は取り消せません。プログラムを変えたら `version` を上げ、`./build.sh` で作り直してからタグを付けます。
 

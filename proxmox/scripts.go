@@ -79,6 +79,9 @@ const (
 	RoleNamedChange    = "MamelaLabNamedChange"
 	RoleNamedVMObserve = "MamelaLabNamedVMObserve"
 	RoleNamedVMChange  = "MamelaLabNamedVMChange"
+	// RoleMapping is the role of every resource mapping named in [[provider.proxmox.guard.mappings]]
+	// (Mapping.Use), granted on each one's /mapping/pci/<id> only.
+	RoleMapping = "MamelaLabMapping"
 )
 
 // role is the role of a grant's path: one per path, so a privilege never reaches a path that does
@@ -106,6 +109,9 @@ func role(g GuardSettings, path string) string {
 	}
 	if strings.HasPrefix(path, "/sdn/") {
 		return "MamelaLabNet"
+	}
+	if strings.HasPrefix(path, "/mapping/") {
+		return RoleMapping
 	}
 	return "MamelaLab" + strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
@@ -141,6 +147,9 @@ func Permissions(m protocol.Manifest, c ScriptConfig) string {
 	}
 	fmt.Fprintf(&b, "\nA pool's privileges reach the VMs in it (/vms/%d..%d). The guard blocks an apply when the token holds\n"+
 		"anything else, or lacks any of these. The audit token %s gets PVEAuditor (read-only) on /.\n", c.Guard.VMIDMin, c.Guard.VMIDMax, c.GuardTokenID)
+	fmt.Fprintf(&b, "VM.Config.HWType of configure-vm sets an existing VM's machine type and its PCI devices by a resource mapping\n"+
+		"only: the catalog lets Mamela send no other key it covers (vga, scsihw, usb, ...), and Proxmox lets only root pass\n"+
+		"a device by its address.\n")
 	if len(c.Guard.Named) > 0 {
 		fmt.Fprintf(&b, "A named guest's privileges are on its /vms/<vmid> only: with access %q, %s (Mamela sees it and changes nothing);\n"+
 			"with %q, also what adopting and changing it need. A person decides when to give %q: set it in the guest's\n"+
@@ -150,6 +159,12 @@ func Permissions(m protocol.Manifest, c ScriptConfig) string {
 			"nothing else, and the guard blocks any other disk (Proxmox would allow more with it). Mamela never attaches, detaches\n"+
 			"or resizes another of its disks (proxmox-csi's volumes, the cloud-init drive).\n", AccessObserve, strings.Join(namedObserve(m), ", "),
 			AccessChange, AccessChange)
+	}
+	if len(c.Guard.Mappings) > 0 {
+		fmt.Fprintf(&b, "Mapping.Use is on each PCI resource mapping named in [[provider.proxmox.guard.mappings]] only: Mamela passes those\n"+
+			"devices through to its VMs, by the mapping, and no other. The guard blocks a device whose node has no IOMMU, whose\n"+
+			"IOMMU group it shares, or that another guest has (PVE-05xx). The audit token reads the mappings (Mapping.Audit) and\n"+
+			"the nodes' PCI devices (Sys.Audit) with PVEAuditor.\n")
 	}
 	return b.String()
 }
@@ -217,8 +232,20 @@ func Bootstrap(m protocol.Manifest, c ScriptConfig) string {
 		keep = append(keep, gr.Path+" "+role(g, gr.Path))
 	}
 	for _, gr := range grants {
-		if _, named := namedAt(g, gr.Path); !named {
+		if _, named := namedAt(g, gr.Path); !named && !strings.HasPrefix(gr.Path, "/mapping/") {
 			acl(gr)
+		}
+	}
+	if len(g.Mappings) > 0 {
+		w("")
+		w("# 5a. PCI resource mappings named in [[provider.proxmox.guard.mappings]]: Mamela may pass their devices through to")
+		w("#     the VMs inside the boundary, and no other device (Proxmox lets only root pass one by its address). Each")
+		w("#     mapping is a person's, made as root in Datacenter > Resource Mappings; Mamela never makes or changes one.")
+		w("#     Removing an entry takes its grant away (step 6).")
+		for _, gr := range grants {
+			if strings.HasPrefix(gr.Path, "/mapping/") {
+				acl(gr)
+			}
 		}
 	}
 	if len(g.Named) > 0 {

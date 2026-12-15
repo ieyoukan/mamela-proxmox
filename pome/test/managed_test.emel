@@ -1,0 +1,52 @@
+import Lib
+import Mamela
+
+fn site() -> Lib.Site {
+  Lib.Site(
+    node: "pve",
+    pool: "lab",
+    disk_storage: "data",
+    image_storage: "local",
+    bridge: "vmbr0",
+    tag: "lab",
+    vmid_min: 7000,
+    vmid_max: 7099,
+  )
+}
+
+@test
+fn managed_vm_includes_explicit_false_and_leaves_pci_alone() {
+  json = Mamela.to_json(
+    Mamela.declare(|_nodes, providers| {
+      Lib.site(providers, site(), |px| {
+        px.named_vm("pve", Lib.managed_vm("web", 160, 4, 4096, 32, False, Lib.Running))
+        ()
+      })
+    }),
+  )
+  assert json.contains("\"cores\":4")
+  assert json.contains("\"memoryMib\":4096")
+  assert json.contains("\"diskGib\":32")
+  assert json.contains("\"onboot\":false")
+  assert json.contains("\"power\":\"running\"")
+  assert !json.contains("\"hostpci\"")
+  assert !json.contains("\"machine\"")
+}
+
+@test
+fn managed_lxc_includes_zero_swap() {
+  json = Mamela.to_json(
+    Mamela.declare(|_nodes, providers| {
+      Lib.site(providers, site(), |px| {
+        px.named_lxc("pve", Lib.managed_lxc("web", 160, 1, 512, 0, 8, True, Lib.Stopped))
+        ()
+      })
+    }),
+  )
+  assert json.contains("\"cores\":1")
+  assert json.contains("\"memoryMib\":512")
+  assert json.contains("\"swapMib\":0")
+  assert json.contains("\"rootfsGib\":8")
+  assert json.contains("\"onboot\":true")
+  assert json.contains("\"power\":\"stopped\"")
+}

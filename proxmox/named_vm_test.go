@@ -184,7 +184,8 @@ func TestNamedVMPermissions(t *testing.T) {
 		t.Errorf("observe: %+v", g)
 	}
 	g := grant(AccessChange)
-	if !slices.Equal(g.Privs, []string{"VM.Audit", "VM.Config.CPU", "VM.Config.Disk", "VM.Config.Memory", "VM.Config.Options", "VM.PowerMgmt"}) ||
+	if !slices.Equal(g.Privs, []string{"VM.Audit", "VM.Config.CPU", "VM.Config.Disk", "VM.Config.HWType", "VM.Config.Memory", "VM.Config.Options", "VM.PowerMgmt"}) ||
+		!slices.Equal(g.Reasons["VM.Config.HWType"], []string{"configure-vm"}) ||
 		!slices.Equal(g.Reasons["VM.Config.Options"], []string{"configure-vm", "adopt-vm"}) ||
 		!slices.Equal(g.Reasons["VM.PowerMgmt"], []string{"start-vm", "shutdown-vm", "reboot-vm", "stop-vm"}) ||
 		!slices.Equal(g.Reasons["VM.Config.Disk"], []string{"grow-vm-disk"}) ||
@@ -259,7 +260,7 @@ func TestNamedVMGuard(t *testing.T) {
 			"PVE-0304", "Mamela never deletes a named guest"},
 		{"a container's change", s, nil, []protocol.Change{namedChange(OpStartLXC, "pve3", "160", req(startLXC, nil))}, "PVE-0304", "only a ProxmoxExistingVM's"},
 		{"a disk of proxmox-csi", s, nil, []protocol.Change{set(map[string][]string{"scsi1": {"none"}, "digest": {"v"}})}, "PVE-0304", "it sets scsi1 of VM 160"},
-		{"detaching a disk", s, nil, []protocol.Change{set(map[string][]string{"delete": {"scsi1"}, "digest": {"v"}})}, "PVE-0304", "never a disk, never delete"},
+		{"detaching a disk", s, nil, []protocol.Change{set(map[string][]string{"delete": {"scsi1"}, "digest": {"v"}})}, "PVE-0304", "removes only hostpci0, hostpci1, hostpci2, hostpci3 of an existing VM (never a disk)"},
 		{"its cloud-init drive", s, nil, []protocol.Change{set(map[string][]string{"ide2": {"none,media=cdrom"}})}, "PVE-0304", "it sets ide2"},
 		{"growing another disk", s, nil, []protocol.Change{evmChange(OpGrow, "pve3", "160",
 			req(resizeDisk, map[string][]string{"disk": {"scsi1"}, "size": {"20G"}, "digest": {"v"}}))}, "PVE-0304", `grows disk "scsi1"`},

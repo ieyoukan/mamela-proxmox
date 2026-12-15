@@ -45,7 +45,7 @@ import (
 // Name and Version are the provider's, as its manifest and Pome name them.
 const (
 	Name    = "proxmox"
-	Version = "0.3.3"
+	Version = "0.4.0"
 	// API is the API it talks to (its catalog: pome/catalogs/proxmox.json, "pome:proxmox").
 	API = "proxmox"
 )
@@ -175,6 +175,8 @@ var (
 	startVM    = protocol.Call{Method: "POST", Path: "/nodes/{node}/qemu/{vmid}/status/start"}
 	shutdownVM = protocol.Call{Method: "POST", Path: "/nodes/{node}/qemu/{vmid}/status/shutdown"}
 	rebootVM   = protocol.Call{Method: "POST", Path: "/nodes/{node}/qemu/{vmid}/status/reboot"}
+	// getPending is what Proxmox applies to a VM when it next starts (an existing VM's observation).
+	getPending = protocol.Call{Method: "GET", Path: "/nodes/{node}/qemu/{vmid}/pending"}
 )
 
 // reads are what every kind lists its objects with (kit adds them to every operation).
@@ -305,6 +307,10 @@ type vmConfig struct {
 	// Onboot is whether it starts when its node boots; HasMemory whether its memory is set (512 MiB,
 	// Proxmox's default, when not).
 	Onboot, HasMemory bool
+	// Machine is its machine type as written ("" when it has none: Proxmox's default); HostPCI its
+	// PCI devices passed through (hostpciN), by their number.
+	Machine string
+	HostPCI map[int]string
 }
 
 // configFields reads a guest's configuration (Proxmox's {"key": value}): its values as text, and
@@ -359,6 +365,7 @@ func (c *vmConfig) UnmarshalJSON(b []byte) error {
 	c.SCSI0, c.IDE2, c.Net0 = text("scsi0"), text("ide2"), text("net0")
 	c.Template = text("template") == "1"
 	c.Onboot, c.HasMemory = text("onboot") == "1", raw.has("memory")
+	c.Machine, c.HostPCI = text("machine"), hostpciKeys(raw)
 
 	c.Tags = splitTags(text("tags"))
 	return nil

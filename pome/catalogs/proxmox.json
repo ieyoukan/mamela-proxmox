@@ -13,6 +13,11 @@
     },
     {
       "method": "GET",
+      "path": "/cluster/mapping/pci",
+      "effect": "read"
+    },
+    {
+      "method": "GET",
       "path": "/cluster/resources",
       "effect": "read",
       "query": [
@@ -22,6 +27,11 @@
     {
       "method": "GET",
       "path": "/cluster/status",
+      "effect": "read"
+    },
+    {
+      "method": "GET",
+      "path": "/nodes/{node}/hardware/pci",
       "effect": "read"
     },
     {
@@ -210,9 +220,15 @@
       "effect": "change",
       "form": [
         "cores",
+        "delete",
         "description",
         "digest",
+        "hostpci0",
+        "hostpci1",
+        "hostpci2",
+        "hostpci3",
         "ide2",
+        "machine",
         "memory",
         "onboot",
         "tags"
@@ -231,11 +247,37 @@
         }
       ],
       "values": {
+        "delete": [
+          "hostpci0",
+          "hostpci0,hostpci1",
+          "hostpci0,hostpci1,hostpci2",
+          "hostpci0,hostpci1,hostpci2,hostpci3",
+          "hostpci0,hostpci1,hostpci3",
+          "hostpci0,hostpci2",
+          "hostpci0,hostpci2,hostpci3",
+          "hostpci0,hostpci3",
+          "hostpci1",
+          "hostpci1,hostpci2",
+          "hostpci1,hostpci2,hostpci3",
+          "hostpci1,hostpci3",
+          "hostpci2",
+          "hostpci2,hostpci3",
+          "hostpci3"
+        ],
+        "machine": [
+          "pc",
+          "q35"
+        ],
         "onboot": [
           "0",
           "1"
         ]
       }
+    },
+    {
+      "method": "GET",
+      "path": "/nodes/{node}/qemu/{vmid}/pending",
+      "effect": "read"
     },
     {
       "method": "PUT",

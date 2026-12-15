@@ -45,6 +45,7 @@ var Catalog = map[string][]Privilege{
 	"GET /nodes/{node}/tasks/{upid}/status":          nil, // the caller's own tasks are open to it
 	"GET /nodes/{node}/qemu/{vmid}/config":           {at(AtPool, "read a VM's configuration and marker", "VM.Audit")},
 	"GET /nodes/{node}/qemu/{vmid}/status/current":   {at(AtPool, "read a VM's state", "VM.Audit")},
+	"GET /nodes/{node}/qemu/{vmid}/pending":          {at(AtPool, "read what an existing VM applies when it next starts", "VM.Audit")},
 	"POST /nodes/{node}/qemu":                        {at(AtPool, "create a VM in the pool", "VM.Allocate")},
 	"PUT /nodes/{node}/qemu/{vmid}/config":           nil, // each parameter's (ConfigParams)
 	"PUT /nodes/{node}/qemu/{vmid}/resize":           {at(AtPool, "grow a VM's disk", "VM.Config.Disk"), at(AtDiskStorage, "grow a disk on the disk storage", "Datastore.AllocateSpace")},
@@ -93,16 +94,9 @@ var CreateParams = map[string][]Privilege{
 	// Never "tags": at create, Proxmox checks tags on /vms/<vmid> before the VM is in the pool.
 }
 
-// ConfigParams are the privileges of each parameter of PUT /nodes/{node}/qemu/{vmid}/config.
-var ConfigParams = map[string][]Privilege{
-	"digest":      nil,
-	"description": {at(AtPool, "write the marker", "VM.Config.Options")},
-	"tags":        {at(AtPool, "tag the VM (once it is in the pool)", "VM.Config.Options")},
-	"cores":       {at(AtPool, "change the vCPUs", "VM.Config.CPU")},
-	"memory":      {at(AtPool, "change the memory", "VM.Config.Memory")},
-	"onboot":      {at(AtPool, "start at boot (an existing VM)", "VM.Config.Options")},
-	"ide2":        {at(AtPool, "attach a clone's seed", "VM.Config.CDROM"), at(AtImageStorage, "the seed ISO (check_volume_access)", "Datastore.Audit", "Datastore.AllocateSpace")},
-}
+// ConfigParams are the privileges of each parameter of PUT /nodes/{node}/qemu/{vmid}/config: the
+// table of a VM's configuration keys (vmconfig.go), and the other operations' parameters.
+var ConfigParams = configParams()
 
 // LXCConfigParams are the privileges of each parameter of PUT /nodes/{node}/lxc/{vmid}/config
 // (check_ct_modify_config_perm).

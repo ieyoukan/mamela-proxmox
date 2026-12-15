@@ -12,7 +12,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ieyoukan/mamela
-          ref: main
+          # Keep the sibling examples and toolchain compatible with go.mod
+          # and the CLI in tools.mod, which checks exact executable hashes.
+          ref: fcb502e9b26b964dc9a591185cc8fed0c56fce16
           path: mamela
       # The Go that builds pome/provider.wasm (build.sh): another release gives another program.
       - uses: actions/setup-go@v5
@@ -21,6 +23,19 @@ jobs:
       - name: Mamela's pinned toolchain (emela, wasmtime) and the Pomes' dependencies
         working-directory: mamela
         run: scripts/install-toolchain.sh
+      - name: Check the hand-written Pome against its own lock
+        working-directory: mamela-proxmox/pome
+        env:
+          EMELA_POME_CACHE: ${{ github.workspace }}/mamela/.tools/pomes
+        run: |
+          export PATH="${{ github.workspace }}/mamela/.tools/bin:$PATH"
+          emela pome install
+          git diff --exit-code -- Pome.lock
+          export EMELA_POMEPROXY=off
+          emela pome verify
+          emela fmt --check
+          emela test
+          emela test --target wasm
       # Proxmox VE's API schema is not in the repository: the check against it (catalogs,
       # TestAgainstPVESchema) runs where PVE_APIDOC names it, and is skipped here.
       - name: Test

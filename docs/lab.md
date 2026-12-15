@@ -46,7 +46,7 @@
 | ファイル | 中身 | 置き場所 |
 |---|---|---|
 | `mamela.site.toml` | Mamela の site（`mamela-site/v1`）。Control Plane、VM のログインユーザーと SSH 鍵、ネットワークの規則（DHCP、固定アドレスの範囲）、1 台あたりの上限 | gitignore |
-| `mamela.providers.toml` | `[provider.proxmox]`: API の URL、`auth = "proxmox"`、操作用 Token（`token_id`、`token_file`）、`tls_fingerprint`、`catalog = "pome:proxmox"`（この Pome が同梱するカタログ）、guard 用の監査 Token（`guard_token_id`、`guard_token_file`）。`[provider.proxmox.guard]`: 境界と安全の閾値。`[[provider.proxmox.guard.named]]`（任意）: 境界に名指しで足す既存のゲスト（§10.1） | gitignore |
+| `mamela.providers.toml` | `[provider.proxmox]`: API の URL、`auth = "proxmox"`、操作用 Token（`token_id`、`token_file`）、`tls_fingerprint`、`catalog = "pome:proxmox"`（この Pome が同梱するカタログ）、guard 用の監査 Token（`guard_token_id`、`guard_token_file`）。`[provider.proxmox.guard]`: 境界と安全の閾値。`[[provider.proxmox.guard.named]]`（任意）: 境界に名指しで足す既存のゲスト（§10.1）。`[[provider.proxmox.guard.mappings]]`（任意）: 既存の VM に渡してよい PCI のリソースマッピング（§10.4） | gitignore |
 | 宣言 | `Proxmox.Site`（node、pool、ストレージ、bridge、tag、VMID の範囲）と、`Proxmox.site` が開く `vm`（`Proxmox.Vms`） | 実アドレスを含むなら gitignore した場所 |
 
 設定の例は [README](../README.md#使い方) にある。
@@ -72,6 +72,7 @@ less bootstrap.sh                                                 # 一行ずつ
   - パスごとのロール（`MamelaLabVM`、`MamelaLabDisk`、`MamelaLabImage`、`MamelaLabNet`）
   - 操作用のユーザーと権限分離した Token（ACL はロールの付くパスだけ）
   - 名指ししたゲストの ACL（その `/vms/<vmid>` にだけ。設定の `access` の段のロール `MamelaLabNamedObserve` か `MamelaLabNamedChange`。VM なら `MamelaLabNamedVMObserve` か `MamelaLabNamedVMChange`。§10.1、§10.3）
+  - 名指しした PCI のリソースマッピングの ACL（その `/mapping/pci/<id>` にだけ、ロール `MamelaLabMapping`（`Mapping.Use`）。手順 5a。§10.4）
   - 監査用の別ユーザーと Token（組み込みロール `PVEAuditor` を `/` に。guard だけが使う）
 - 消すのは、操作用ユーザーと Token の ACL のうち、もう要らないものだけ。もう一度実行しても同じ状態に収束する。
 
@@ -281,9 +282,9 @@ lab のクラスタには、人や Terraform が作り、もう Terraform で管
 
 - **名指しは 2 か所に書く:** 設定（`[[provider.proxmox.guard.named]]` に `type = "qemu"`。ノードは guard の `node` でなくてよい）と、宣言（`named_vm(node, vm)`。`Proxmox.NamedVms`）。
 - **段 1（`access = "observe"`）は `VM.Audit` だけ:** 見て、plan に引き継ぐ対象とプレビューを出すだけである。引き継ぎも変更も guard が止める（PVE-0304）。まずこの段で、plan に変更が出ないこと（書いた値が今と同じこと）を確かめる。
-- **段 2（`access = "change"`）:** ロール `MamelaLabNamedVMChange`（`VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`）を、その `/vms/<vmid>` にだけ付ける。`VM.Allocate` は付けない。`VM.Config.Disk` は scsi0 を大きくするためだけで、カタログと guard が scsi0 に限る。
-- **管理するのは書いた値だけ:** cores、memory、scsi0 の大きさ（大きくするだけ）、onboot、電源。書かない値は変えず、差分にもしない。cores と memory は設定に書くだけで、再起動しない（次の起動で効く）。再起動は、人の `reboot-vm`・`stop-vm` だけである。
-- **CSI のディスクに触れない:** proxmox-csi は、Kubernetes のボリュームを scsi1 以降に付け外しする（`vm-<id>-pvc-*`）。Mamela は、scsi0 のほかのディスク・cloud-init のドライブ（ide2）・ネットワークを観測する状態に入れず、送らない。カタログ（resize は `disk=scsi0` だけ、設定の変更は cores・memory・onboot・tags・description・digest だけ）と guard（PVE-0304）も止める。plan と apply の間にボリュームが付け外しされると、設定の digest が変わり、Proxmox が変更を拒む（何も変わらない）。次の plan が作り直す。
+- **段 2（`access = "change"`）:** ロール `MamelaLabNamedVMChange`（`VM.Audit`・`VM.Config.CPU`・`VM.Config.Disk`・`VM.Config.HWType`・`VM.Config.Memory`・`VM.Config.Options`・`VM.PowerMgmt`）を、その `/vms/<vmid>` にだけ付ける。`VM.Allocate` は付けない。`VM.Config.Disk` は scsi0 を大きくするためだけで、カタログと guard が scsi0 に限る。`VM.Config.HWType` は machine と、マッピングによる PCI デバイスのためだけで、カタログがほかのキーを送らせない。
+- **管理するのは書いた値だけ:** cores、memory、scsi0 の大きさ（大きくするだけ）、onboot、machine、PCI デバイス（§10.4）、電源。書かない値は変えず、差分にもしない。cores・memory・machine・PCI デバイスは設定に書くだけで、再起動しない（Proxmox が保留にし、次の起動で効く。保留は観測の `pending` と健全性の PVE-0601 に出る）。再起動は、人の `reboot-vm`・`stop-vm` だけである。
+- **CSI のディスクに触れない:** proxmox-csi は、Kubernetes のボリュームを scsi1 以降に付け外しする（`vm-<id>-pvc-*`）。Mamela は、scsi0 のほかのディスク・cloud-init のドライブ（ide2）・ネットワークを観測する状態に入れず、送らない。カタログ（resize は `disk=scsi0` だけ、設定の変更は設定のキーの表・tags・description・digest と、hostpci0〜3 だけを外す `delete` だけ）と guard（PVE-0304）も止める。plan と apply の間にボリュームが付け外しされると、設定の digest が変わり、Proxmox が変更を拒む（何も変わらない）。次の plan が作り直す。
 - **引き継ぎは 1 つの要求:** `adopt-vm` は、説明の最後にマーカーの行を、タグに guard の `tag` を足すだけである（今ある説明とタグは残す）。観測したときの digest を付けて送る。再起動しない。
 - **消さない:** この種類には消す操作がない。宣言から外しても残る。消すときは、人が手で消す（バックアップ、宣言と名指しを外して bootstrap、そのノードで `qm destroy <vmid>`）。
 - **guard の後（PVE-0406）:** 名指しした VM が、消えず、移らず、その apply の変更によらずに止まったり再起動したりしていないことを、ほかのノードにあっても確かめる。設定の変化（ボリュームの付け外し）は見ない。
@@ -313,12 +314,31 @@ pveum acl modify /vms/160 --users mamela@pve --roles MamelaLabNamedVMObserve
 pveum acl modify /vms/160 --tokens 'mamela@pve!lab' --roles MamelaLabNamedVMObserve
 
 # 段 2（access = "change"）。段 1 の MamelaLabNamedVMObserve は手順 6 が外す
-ensure_role MamelaLabNamedVMChange "VM.Audit,VM.Config.CPU,VM.Config.Disk,VM.Config.Memory,VM.Config.Options,VM.PowerMgmt"
+ensure_role MamelaLabNamedVMChange "VM.Audit,VM.Config.CPU,VM.Config.Disk,VM.Config.HWType,VM.Config.Memory,VM.Config.Options,VM.PowerMgmt"
 pveum acl modify /vms/160 --users mamela@pve --roles MamelaLabNamedVMChange
 pveum acl modify /vms/160 --tokens 'mamela@pve!lab' --roles MamelaLabNamedVMChange
 ~~~
 
 実際の VMID とノードは、公開しない設定と宣言にだけ書く。
+
+### 10.4 既存の VM に PCI デバイスを渡す（パススルー）
+
+GPU などの PCI デバイスを、既存の VM に渡す。ホストのデバイスを VM に明け渡すことなので、境界を次のように引く。値や手順は [README](../README.md#pci-デバイスを渡すパススルー) にある。
+
+- **リソースマッピングによるものだけ:** Proxmox は、root でない Token にアドレス指定（`hostpci0: 0000:01:00`）も ROM ファイルも許さない。マッピング（Datacenter > Resource Mappings > PCI Devices）は、ホストのデバイスをノードごとに名指しするので、人が root で作る。Mamela は作らず、変えない。
+- **使ってよいマッピングを名指しする:** 設定の `[[provider.proxmox.guard.mappings]]` に ID を書く。bootstrap は、その `/mapping/pci/<id>` にだけ `Mapping.Use` を付ける（手順 5a、ロール `MamelaLabMapping`）。名指ししないマッピングを使う変更・付け替える変更・外す変更は、guard が止める（PVE-0501。Proxmox も、外すときに古いデバイスのマッピングの `Mapping.Use` を確かめる）。
+- **ノードが 1 つだけ渡せること:** guard は、マッピングにその VM のノードの項目が 1 件だけあり（PVE-0502）、デバイスがあって ID が合い（PVE-0503）、IOMMU が有効で（PVE-0504）、IOMMU グループにほかのデバイスがなく（PVE-0505。同じデバイスの機能は除く。ブリッジなど Proxmox が一覧に出さないものも除く）、ほかのゲストが現在も次回の起動時も使わず、同じ VM の別スロットにも残らない（PVE-0506）ことを確かめる。PCI Express（`pcie=1`）は q35 が要る（PVE-0507）。
+- **メモリは全量:** デバイスを渡した VM は、次の起動でメモリをすべて固定する（バルーンも共有もない）。guard は、動いている VM にデバイスを渡す変更で、今使っていないぶんも数える（PVE-0201）。
+- **再起動しない:** 動いている VM の machine と PCI デバイスは、Proxmox が保留にする。保留は観測の `pending` と健全性（PVE-0601、degraded）に出る。人が `reboot-vm` で効かせる。
+- **監査用 Token が読むもの:** マッピング（`GET /cluster/mapping/pci`。`PVEAuditor` の `Mapping.Audit` で見えるもの）と、ノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`。`Sys.Audit`）、対象ノードで停止していない VM の現在と次回起動時の設定（`GET /nodes/{node}/qemu/{vmid}/pending`。`VM.Audit`）。設定がマッピングを名指ししているときだけ読む。
+
+bootstrap がマッピングに実行するのは、次の行だけである（ID `gpu` の例）。
+
+~~~bash
+ensure_role MamelaLabMapping "Mapping.Use"
+pveum acl modify /mapping/pci/gpu --users mamela@pve --roles MamelaLabMapping
+pveum acl modify /mapping/pci/gpu --tokens 'mamela@pve!lab' --roles MamelaLabMapping
+~~~
 
 ## 11. 後片付け
 
