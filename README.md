@@ -396,7 +396,7 @@ guard と plan が拒むもの（何も送りません）:
 - **マッピングは人が作る:** マッピングはホストのデバイスをノードごとに名指しするので、root が作ります。Mamela は作らず、変えず、消しません。Mamela が使ってよいマッピングを、guard の設定に 1 つずつ書きます（`[[provider.proxmox.guard.mappings]]`）。bootstrap は、そのマッピングの `/mapping/pci/<id>` にだけ `Mapping.Use` を付けます（ロール `MamelaLabMapping`）。
 - **宣言:** `hostpci` は渡すデバイスの全部の並び（hostpci0、hostpci1、… の順。4 つまで）です。並びにないデバイス（hostpci0〜3）は外し、`Some([])` ですべて外します。`None`（書かない）なら、デバイスは管理しません。`Proxmox.hostpci_of("gpu")` は、計算用の GPU の渡し方（PCI Express、ROM あり、画面にしない）です。PCI Express で渡すには `machine: Some(Q35Chipset)` も書きます。
 - **次の起動で効く:** Proxmox は、動いている VM の machine と PCI デバイスの変更を保留にします。Mamela は再起動しません（上の「再起動しない」）。保留は観測の `pending` と健全性（PVE-0601）に出ます。人が `reboot-vm` で効かせます。
-- **guard:** 渡す前に、マッピングが設定で名指ししたものであること、そのノードにデバイスがあって ID が合うこと、IOMMU が有効で、IOMMU グループにほかのデバイスがないこと、ほかのゲストが使っていないこと、PCI Express なら q35 であることを確かめます（PVE-0501〜0507）。デバイスを渡す VM のメモリは、次の起動ですべて固定されるので、全量で数えます（PVE-0201）。監査用 Token（PVEAuditor）が、マッピング（`GET /cluster/mapping/pci`）とノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`）を読みます。読むのは、設定がマッピングを名指ししているときだけです。
+- **guard:** 渡す前に、マッピングが設定で名指ししたものであること、そのノードにデバイスがあって ID が合うこと、IOMMU が有効で、IOMMU グループにほかのデバイスがないこと、ほかのゲストが使っていないこと、PCI Express なら q35 であることを確かめます（PVE-0501〜0507）。デバイスを渡す VM のメモリは、次の起動ですべて固定されるので、全量で数えます（PVE-0201）。監査用 Token（PVEAuditor）が、マッピング（`GET /cluster/mapping/pci`、対象ノードに 1 件のみ）、ノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`）、対象ノードで停止していない VM の現在と次回起動時の設定（`GET /nodes/{node}/qemu/{vmid}/pending`）を読みます。読むのは、設定がマッピングを名指ししているときだけです。
 - **触れないもの:** アドレスで渡したデバイス・ROM ファイル付きのデバイスは、変えず、外しません（root にしかできない）。hostpci4 以降のある VM のデバイスも変えません。plan に `change-vm-device-by-address`（しない）と出ます。
 
 設定（値は例です）:

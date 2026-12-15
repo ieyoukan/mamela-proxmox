@@ -327,10 +327,10 @@ GPU などの PCI デバイスを、既存の VM に渡す。ホストのデバ�
 
 - **リソースマッピングによるものだけ:** Proxmox は、root でない Token にアドレス指定（`hostpci0: 0000:01:00`）も ROM ファイルも許さない。マッピング（Datacenter > Resource Mappings > PCI Devices）は、ホストのデバイスをノードごとに名指しするので、人が root で作る。Mamela は作らず、変えない。
 - **使ってよいマッピングを名指しする:** 設定の `[[provider.proxmox.guard.mappings]]` に ID を書く。bootstrap は、その `/mapping/pci/<id>` にだけ `Mapping.Use` を付ける（手順 5a、ロール `MamelaLabMapping`）。名指ししないマッピングを使う変更・付け替える変更・外す変更は、guard が止める（PVE-0501。Proxmox も、外すときに古いデバイスのマッピングの `Mapping.Use` を確かめる）。
-- **ノードが 1 つだけ渡せること:** guard は、マッピングにその VM のノードの項目があり（PVE-0502）、デバイスがあって ID が合い（PVE-0503）、IOMMU が有効で（PVE-0504）、IOMMU グループにほかのデバイスがなく（PVE-0505。同じデバイスの機能は除く。ブリッジなど Proxmox が一覧に出さないものも除く）、ほかのゲストが使っていない（PVE-0506）ことを確かめる。PCI Express（`pcie=1`）は q35 が要る（PVE-0507）。
+- **ノードが 1 つだけ渡せること:** guard は、マッピングにその VM のノードの項目が 1 件だけあり（PVE-0502）、デバイスがあって ID が合い（PVE-0503）、IOMMU が有効で（PVE-0504）、IOMMU グループにほかのデバイスがなく（PVE-0505。同じデバイスの機能は除く。ブリッジなど Proxmox が一覧に出さないものも除く）、ほかのゲストが現在も次回の起動時も使わず、同じ VM の別スロットにも残らない（PVE-0506）ことを確かめる。PCI Express（`pcie=1`）は q35 が要る（PVE-0507）。
 - **メモリは全量:** デバイスを渡した VM は、次の起動でメモリをすべて固定する（バルーンも共有もない）。guard は、動いている VM にデバイスを渡す変更で、今使っていないぶんも数える（PVE-0201）。
 - **再起動しない:** 動いている VM の machine と PCI デバイスは、Proxmox が保留にする。保留は観測の `pending` と健全性（PVE-0601、degraded）に出る。人が `reboot-vm` で効かせる。
-- **監査用 Token が読むもの:** マッピング（`GET /cluster/mapping/pci`。`PVEAuditor` の `Mapping.Audit` で見えるもの）と、ノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`。`Sys.Audit`）。設定がマッピングを名指ししているときだけ読む。
+- **監査用 Token が読むもの:** マッピング（`GET /cluster/mapping/pci`。`PVEAuditor` の `Mapping.Audit` で見えるもの）と、ノードの PCI デバイス（`GET /nodes/{node}/hardware/pci`。`Sys.Audit`）、対象ノードで停止していない VM の現在と次回起動時の設定（`GET /nodes/{node}/qemu/{vmid}/pending`。`VM.Audit`）。設定がマッピングを名指ししているときだけ読む。
 
 bootstrap がマッピングに実行するのは、次の行だけである（ID `gpu` の例）。
 

@@ -3,7 +3,7 @@
 provider = "proxmox"
 version = "0.4.0"
 program = "provider.wasm"
-sha256 = "4bc56dcba8fe9b8958cf0a7681be5046c4c0aa2725ac1c82fa40bf15af18583f"
+sha256 = "9cc182ef4db60054420062841ad8834c354a50e7dacc65ec390fbf487c7b899e"
 
 # The catalog of the API the provider calls (ADR 0008 of Mamela). Mamela classifies the program's
 # requests with it only when the operator names it (mamela.providers.toml: catalog = "pome:proxmox").

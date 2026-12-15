@@ -508,3 +508,64 @@ func TestStableUnsupportedSlot(t *testing.T) {
 		}
 	}
 }
+
+// GET /config has the next boot's values. A running neighbour still owns
+// the old slot until it restarts, including slots beyond Mamela's range.
+func TestPassthroughPendingConflicts(t *testing.T) {
+	s := passthroughSettings()
+	attach := setVM160(map[string][]string{"machine": {"q35"}, "hostpci0": {"mapping=gpu,pcie=1"}, "digest": {"v"}})
+	for _, tc := range []struct{ name, current, next string }{
+		{"pending removal", "mapping=gpu", ""},
+		{"pending replacement", "0000:01:00.1", "mapping=nic"},
+		{"pending assignment", "mapping=nic", "mapping=gpu"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := gpuWorld(s)
+			n := world.VMs()[161]
+			n.HostPCI = map[int]string{5: tc.current}
+			n.Pending = map[string]string{"hostpci5": tc.next}
+			world.Put(n)
+			before := guardRPC(t, world, s, protocol.GuardBefore, nil, []protocol.Change{attach})
+			if !blocks(before.Findings, "PVE-0506", "guest 161") {
+				t.Fatalf("pending conflict missed: %+v", before.Findings)
+			}
+			n.HostPCI = nil
+			n.Pending = nil
+			world.Put(n)
+			before = guardRPC(t, world, s, protocol.GuardBefore, nil, []protocol.Change{attach})
+			if b := codes(before.Findings, protocol.SeverityBlock); len(b) > 0 {
+				t.Fatalf("released slot still blocked: %+v", b)
+			}
+		})
+	}
+}
+
+// Different mapping names can select the same physical slot.
+func TestPassthroughRetainedAlias(t *testing.T) {
+	s := passthroughSettings()
+	f := passthroughFacts(s)
+	f.Mappings["alias"] = f.Mappings["gpu"]
+	f.Guests[3].HostPCI = map[int]string{0: "mapping=alias"}
+	attach := setVM160(map[string][]string{"hostpci1": {"mapping=gpu"}})
+	if fs := checkPassthrough(s, f, []protocol.Change{attach}); !blocks(fs, "PVE-0506", "hostpci0") {
+		t.Fatalf("kept alias not checked: %+v", fs)
+	}
+	attach.Requests[0].Params["delete"] = []string{"hostpci0"}
+	s.Mappings = append(s.Mappings, NamedMapping{ID: "alias"})
+	if fs := checkPassthrough(s, f, []protocol.Change{attach}); len(codes(fs, protocol.SeverityBlock)) > 0 {
+		t.Fatalf("moving a device in one request: %+v", fs)
+	}
+}
+
+// A mapping may have several candidate entries for a single node.
+// Checking only the last one leaves the others unchecked.
+func TestPassthroughAmbiguousMapping(t *testing.T) {
+	s := passthroughSettings()
+	world := gpuWorld(s)
+	world.Mappings["gpu"] = append(world.Mappings["nic"], world.Mappings["gpu"]...)
+	attach := setVM160(map[string][]string{"machine": {"q35"}, "hostpci0": {"mapping=gpu,pcie=1"}, "digest": {"v"}})
+	before := guardRPC(t, world, s, protocol.GuardBefore, nil, []protocol.Change{attach})
+	if !blocks(before.Findings, "PVE-0502", "multiple entries") {
+		t.Fatalf("ambiguous mapping accepted: %+v", before.Findings)
+	}
+}

@@ -422,6 +422,7 @@ func pendingKeys(entries []pendingEntry) []string {
 // have (pending), or that it will be removed (delete: 1, or 2 when forced).
 type pendingEntry struct {
 	Key     string         `json:"key"`
+	Value   jsontext.Value `json:"value,omitempty"`
 	Pending jsontext.Value `json:"pending,omitempty"`
 	Delete  jsontext.Value `json:"delete,omitempty"` // a number, or its text
 }

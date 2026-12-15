@@ -221,6 +221,8 @@ type Guest struct {
 	Machine    string         `json:"-"`
 	HostPCI    map[int]string `json:"-"`
 	MemUsedMiB int64          `json:"-"`
+	// A running VM may still hold devices removed or replaced for its next boot.
+	ReleasingPCI map[int]string `json:"-"`
 }
 
 // Facts are what the guard decides from. Gathering is apart from checking, so that the checks are
@@ -249,6 +251,7 @@ type Facts struct {
 // several Proxmox may choose from), the vendor and device IDs it expects ("10de:1c03"), and the
 // IOMMU group it expects (-1 when it says none).
 type MappingEntry struct {
+	Ambiguous  bool // multiple entries on one node, no unique assignment
 	Paths      []string
 	ID         string
 	IOMMUGroup int
@@ -334,7 +337,7 @@ var (
 
 // GuardCalls are the reads the guard makes.
 var GuardCalls = []protocol.Call{clusterStatus, listVMs, getConfig, getLXCConfig, nodeStatus, storageStatus, storages, permissions,
-	pciMappings, nodePCI}
+	pciMappings, nodePCI, getPending}
 
 // Gather reads the facts through the host (the audit token).
 func Gather(c *kit.Client, s GuardSettings) (*Facts, error) {
@@ -472,6 +475,11 @@ func gatherPCI(c *kit.Client, s GuardSettings, f *Facts, online map[string]bool)
 		f.Mappings[m.ID] = map[string]MappingEntry{}
 		for _, v := range m.Map {
 			if node, e := parseMappingEntry(v); node != "" {
+				// Proxmox can select any candidate for a node. Never
+				// authorize one based on checks of a different candidate.
+				if _, multiple := f.Mappings[m.ID][node]; multiple {
+					e = MappingEntry{Ambiguous: true}
+				}
 				f.Mappings[m.ID][node] = e
 			}
 		}
@@ -487,6 +495,41 @@ func gatherPCI(c *kit.Client, s GuardSettings, f *Facts, online map[string]bool)
 			return fmt.Errorf("the PCI devices of node %s: %w", node, err)
 		}
 		f.PCI[node] = ds
+	}
+	// GET /config applies pending changes. /pending also gives the old
+	// values still in use. Check all slots, even those we cannot configure.
+	for i := range f.Guests {
+		g := &f.Guests[i]
+		if _, used := f.PCI[g.Node]; !used || g.Type != "qemu" || g.Status == "stopped" {
+			continue
+		}
+		var entries []pendingEntry
+		if err := get(c, getPending, ids(g.Node, g.VMID), nil, &entries); err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return fmt.Errorf("PVE-0506: cannot check PCI use of VM %d: empty pending configuration; check audit access", g.VMID)
+		}
+		for _, e := range entries {
+			n, ok := strings.CutPrefix(e.Key, "hostpci")
+			if !ok {
+				continue
+			}
+			slot, err := strconv.Atoi(n)
+			if len(e.Value) == 0 && len(e.Pending) > 0 {
+				continue
+			} // newly attached at next boot
+			var value string
+			if err != nil || slot < 0 || json.Unmarshal(e.Value, &value) != nil || value == "" {
+				return fmt.Errorf("PVE-0506: cannot check PCI use of VM %d: invalid current %s; check the VM configuration", g.VMID, e.Key)
+			}
+			if value != g.HostPCI[slot] {
+				if g.ReleasingPCI == nil {
+					g.ReleasingPCI = map[int]string{}
+				}
+				g.ReleasingPCI[slot] = value
+			}
+		}
 	}
 	return nil
 }
@@ -1532,6 +1575,9 @@ func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []pr
 					block("PVE-0502", "%s: the cluster has no PCI resource mapping %s (or the audit token cannot see it): make it in "+
 						"Datacenter > Resource Mappings", where, p.Mapping)
 					continue
+				case entry.Ambiguous:
+					block("PVE-0502", "%s: mapping %s has multiple entries on node %s: choose a mapping with one entry per node", where, p.Mapping, node)
+					continue
 				case !onNode || len(entry.Paths) == 0:
 					block("PVE-0502", "%s: mapping %s has no device on node %s: add the node's device to it", where, p.Mapping, node)
 					continue
@@ -1594,13 +1640,27 @@ func checkPassthrough(s GuardSettings, f *Facts, changes []protocol.Change) []pr
 					}
 				}
 				for _, g := range f.Guests {
-					if strconv.FormatInt(g.VMID, 10) == vm || g.Node != node {
+					if g.Node != node {
 						continue
 					}
-					for _, i := range slices.Sorted(maps.Keys(g.HostPCI)) {
-						if other := f.devicesOf(g.HostPCI[i], node); other.mapping == p.Mapping || overlaps(other.slots, slots) {
-							block("PVE-0506", "%s: guest %d (%s, %s) has it already (hostpci%d %s): Mamela does not pass one device to two guests",
-								where, g.VMID, g.Name, g.Status, i, g.HostPCI[i])
+					sameVM := strconv.FormatInt(g.VMID, 10) == vm
+					// On this VM only a retained slot can collide. On neighbours
+					// both the current and next configurations reserve devices.
+					for _, devices := range []map[int]string{g.HostPCI, g.ReleasingPCI} {
+						for _, i := range sortedKeys(devices) {
+							if sameVM && slices.Contains(touched, "hostpci"+strconv.Itoa(i)) {
+								continue
+							}
+							other := f.devicesOf(devices[i], node)
+							if other.mapping == p.Mapping || overlaps(other.slots, slots) {
+								block("PVE-0506", "%s: guest %d (%s, %s) has it already (hostpci%d %s): assign each device once and finish pending removals before reusing it",
+									where, g.VMID, g.Name, g.Status, i, devices[i])
+							} else if len(other.slots) == 0 {
+								block("PVE-0506", "%s: cannot resolve guest %d hostpci%d on %s; check its mapping and audit visibility before assigning a device", where, g.VMID, i, node)
+							}
+						}
+						if sameVM {
+							break
 						}
 					}
 				}
