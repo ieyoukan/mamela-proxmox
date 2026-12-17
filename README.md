@@ -696,3 +696,21 @@ go test ./...    # 適合試験（偽の Proxmox で）、guard、取り込み�
 ## 名指ししたゲストの主インターフェイス
 
 `Lxc` と `ExistingVm` の `bridge` と `ipv4` で net0 を管理できます。省略は管理対象外です。既存の直接のコンストラクタ呼び出しには両方の引数を足します。`managed_lxc` や `managed_vm` などのヘルパーは従来どおり使えます。詳細は [運用手順](docs/lab.md#primary-network) を参照してください。
+
+## 既存ゲストをオフラインで照合する
+
+`cmd/mamela-proxmox-review` は 1 クラスタの名指しした既存 VM と LXC を対象にした任意の CLI。宣言のリポジトリに検査コードを置かずに使える。Mamela の `check --review` と `check --same-as` に対応した版、固定した Emela・Wasmtime と Pome キャッシュを用意する。ビルドには Go 1.27.3 を使う。
+
+```sh
+# From a reviewed checkout of this repository
+CGO_ENABLED=0 go install ./cmd/mamela-proxmox-review
+
+# From the declaration repository, with both commands on PATH
+mamela-proxmox-review prod/web prod/apps
+mamela-proxmox-review --same-as origin/main prod/web prod/apps
+mamela-proxmox-review --db "$MAMELA_DB" --site "$MAMELA_SITE" prod/web prod/apps
+```
+
+各ディレクトリの pin、capability lock、評価の再現性を Mamela で確認する。別のクラスタは別々に実行する。指定した範囲でスタック名、VMID、ノード名の重複を拒否する。`mamela.require.toml` には対象の全ゲストを種類別に列挙する。この検査では `fields` に `ipv4` があれば `site:<name>.ipv4` を要求し、省いた場合はゲスト内での管理を維持する。ほかの種類や新規 VM を含む一般の宣言には `mamela check` を使う。
+
+`--same-as` は各スタックを指定したリビジョンと比較する。`--db` と `--site` は必ず一緒に指定する。Mamela の snapshots テーブルを読み取り専用で開き、最新の該当行のダイジェスト、所有権、配置、CPU、メモリ、起動ディスク、電源設定、LXC の swap、主 NIC を確認する。保留中の変更や不明な状態があれば停止する。保存形式や観測フィールドの変更時は互換性を確認する。現在の状態は新しい plan で確認すること。ツールは API への接続や適用を行わない。
